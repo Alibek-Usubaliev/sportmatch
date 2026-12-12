@@ -1,0 +1,21 @@
+{
+  "id": "/",
+  "name": "SportMatch",
+  "short_name": "SportMatch",
+  "description": "Игры, турниры и спортивные команды",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f1f4f8",
+  "theme_color": "#f1f4f8",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

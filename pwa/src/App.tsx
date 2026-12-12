@@ -1,0 +1,894 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  Activity,
+  CalendarDays,
+  Check,
+  ChevronRight,
+  CircleAlert,
+  CircleUserRound,
+  Copy,
+  FileUp,
+  LogOut,
+  MapPin,
+  Search,
+  ShieldCheck,
+  Trophy,
+  Users,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
+import {
+  createBooking,
+  fetchGames,
+  fetchLeaderboard,
+  fetchMyBookings,
+  fetchPlayerRatings,
+  fetchTournaments,
+  fetchVisibleRegistrations,
+  getProfile,
+  lookupFriend,
+  registerByNickname,
+  signInByNickname,
+  signOut,
+  uploadReceipt,
+} from './lib/api'
+import { getSupabase, hasSupabaseConfig } from './lib/supabase'
+import type { Game, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, Tournament, TournamentRegistration } from './lib/types'
+
+type TabId = 'games' | 'championship' | 'rating' | 'my-games' | 'profile'
+type AuthMode = 'login' | 'register'
+
+const tabs: Array<{ id: TabId; label: string; icon: LucideIcon }> = [
+  { id: 'games', label: 'Игры', icon: Activity },
+  { id: 'championship', label: 'Чемпионат', icon: Trophy },
+  { id: 'rating', label: 'Рейтинг', icon: ShieldCheck },
+  { id: 'my-games', label: 'Мои игры', icon: CalendarDays },
+  { id: 'profile', label: 'Профиль', icon: CircleUserRound },
+]
+
+function errorMessage(error: unknown) {
+  if (error instanceof Error) return error.message
+  return 'Не удалось выполнить запрос. Попробуйте ещё раз.'
+}
+
+function formatMoney(value: number, currency = 'сом') {
+  return `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(value)} ${currency}`
+}
+
+function formatDate(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return 'Дата уточняется'
+  return new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' }).format(date)
+}
+
+function formatTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(date)
+}
+
+function formatFullDate(value: string | null) {
+  if (!value) return 'Дата уточняется'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? 'Дата уточняется'
+    : new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).format(date)
+}
+
+function gameSportLabel(sport: Game['sport']) {
+  if (sport === 'mini_football') return 'Мини-футбол'
+  if (sport === 'basketball') return 'Баскетбол'
+  return 'Волейбол'
+}
+
+function tournamentSportLabel(sport: Tournament['sport_type']) {
+  if (sport === 'football') return 'Футбол'
+  if (sport === 'basketball') return 'Баскетбол'
+  return 'Волейбол'
+}
+
+function occupiedSlots(game: Game) {
+  return game.bookings
+    .filter((booking) => booking.payment_status === 'pending' || booking.payment_status === 'confirmed')
+    .reduce((total, booking) => total + booking.slots_count, 0)
+}
+
+function openForBooking(game: Game) {
+  return game.status === 'open' && new Date(game.registration_deadline).getTime() > Date.now()
+}
+
+function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('games')
+  const [profile, setProfile] = useState<Profile | null>(null)
+  const [authUserId, setAuthUserId] = useState<string | null>(null)
+  const [games, setGames] = useState<Game[]>([])
+  const [tournaments, setTournaments] = useState<Tournament[]>([])
+  const [registrations, setRegistrations] = useState<TournamentRegistration[]>([])
+  const [myBookings, setMyBookings] = useState<MyBooking[]>([])
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([])
+  const [selectedPlayer, setSelectedPlayer] = useState<LeaderboardEntry | null>(null)
+  const [playerRatings, setPlayerRatings] = useState<PlayerRating[]>([])
+  const [playerRatingsError, setPlayerRatingsError] = useState<string | null>(null)
+  const [isLoadingPlayerRatings, setIsLoadingPlayerRatings] = useState(false)
+  const [isLoading, setIsLoading] = useState(false)
+  const [isProfileLoading, setIsProfileLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [search, setSearch] = useState('')
+  const [sportFilter, setSportFilter] = useState<Game['sport'] | 'all'>('all')
+  const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null)
+  const [selectedGame, setSelectedGame] = useState<Game | null>(null)
+  const [slots, setSlots] = useState<1 | 2>(1)
+  const [guestName, setGuestName] = useState('')
+  const [friend, setFriend] = useState<MatchFriend | null>(null)
+  const [friendMessage, setFriendMessage] = useState<string | null>(null)
+  const [isLookingUpFriend, setIsLookingUpFriend] = useState(false)
+  const [receipt, setReceipt] = useState<File | null>(null)
+  const [isBooking, setIsBooking] = useState(false)
+  const [authMode, setAuthMode] = useState<AuthMode>('login')
+  const [authName, setAuthName] = useState('')
+  const [nickname, setNickname] = useState('')
+  const [pin, setPin] = useState('')
+  const [isAuthenticating, setIsAuthenticating] = useState(false)
+  const playerDetailsRequest = useRef(0)
+
+  useEffect(() => {
+    if (!hasSupabaseConfig) return
+    const supabase = getSupabase()
+    let mounted = true
+
+    const loadProfileFor = async (userId: string | null) => {
+      setAuthUserId(userId)
+      if (!userId) {
+        setProfile(null)
+        setIsProfileLoading(false)
+        return
+      }
+      setIsProfileLoading(true)
+      try {
+        const nextProfile = await getProfile(userId)
+        if (mounted) setProfile(nextProfile)
+      } catch (loadError) {
+        if (mounted) setError(errorMessage(loadError))
+      } finally {
+        if (mounted) setIsProfileLoading(false)
+      }
+    }
+
+    void supabase.auth.getSession().then(({ data, error: sessionError }) => {
+      if (sessionError) setError(errorMessage(sessionError))
+      void loadProfileFor(data.session?.user.id ?? null)
+    })
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      const userId = session?.user.id ?? null
+      window.setTimeout(() => { void loadProfileFor(userId) }, 0)
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!hasSupabaseConfig) return
+    let mounted = true
+    const load = async () => {
+      setIsLoading(true)
+      setError(null)
+      try {
+        if (activeTab === 'games') {
+          const rows = await fetchGames()
+          if (mounted) setGames(rows)
+        } else if (activeTab === 'championship') {
+          const [rows, visibleRegistrations] = await Promise.all([
+            fetchTournaments(),
+            authUserId ? fetchVisibleRegistrations() : Promise.resolve([]),
+          ])
+          if (mounted) {
+            setTournaments(rows)
+            setRegistrations(visibleRegistrations)
+            if (!selectedTournamentId || !rows.some((item) => item.id === selectedTournamentId)) {
+              setSelectedTournamentId(rows[0]?.id ?? null)
+            }
+          }
+        } else if (activeTab === 'my-games' && authUserId) {
+          const rows = await fetchMyBookings(authUserId)
+          if (mounted) setMyBookings(rows)
+        } else if (activeTab === 'rating' && authUserId) {
+          const rows = await fetchLeaderboard()
+          if (mounted) setLeaderboard(rows)
+        }
+      } catch (loadError) {
+        if (mounted) setError(errorMessage(loadError))
+      } finally {
+        if (mounted) setIsLoading(false)
+      }
+    }
+    void load()
+    return () => { mounted = false }
+  }, [activeTab, authUserId, refreshKey])
+
+  useEffect(() => {
+    const shortId = guestName.trim()
+    if (slots !== 2 || !/^[a-z]{2}\d{4}$/i.test(shortId)) {
+      setFriend(null)
+      setFriendMessage(null)
+      setIsLookingUpFriend(false)
+      return
+    }
+    if (!authUserId) {
+      setFriend(null)
+      setFriendMessage('Войдите, чтобы искать игрока по ID.')
+      return
+    }
+
+    let mounted = true
+    setFriend(null)
+    setFriendMessage(null)
+    setIsLookingUpFriend(true)
+    const timeout = window.setTimeout(() => {
+      void lookupFriend(shortId)
+        .then((match) => {
+          if (!mounted) return
+          if (!match) {
+            setFriendMessage('Игрок с таким ID не найден.')
+            return
+          }
+          if (match.user_id === authUserId) {
+            setFriendMessage('Нельзя добавить себя как друга.')
+            return
+          }
+          setFriend(match)
+        })
+        .catch((lookupError) => { if (mounted) setFriendMessage(errorMessage(lookupError)) })
+        .finally(() => { if (mounted) setIsLookingUpFriend(false) })
+    }, 350)
+    return () => {
+      mounted = false
+      window.clearTimeout(timeout)
+    }
+  }, [guestName, slots, authUserId])
+
+  const filteredGames = games.filter((game) => {
+    const query = search.trim().toLowerCase()
+    const matchesText = !query || [game.title, game.location, game.venue_name, game.venue_city, gameSportLabel(game.sport)]
+      .some((value) => value?.toLowerCase().includes(query))
+    return matchesText && (sportFilter === 'all' || game.sport === sportFilter) &&
+      openForBooking(game) && new Date(game.match_start_at).getTime() > Date.now()
+  })
+  const selectedTournament = tournaments.find((item) => item.id === selectedTournamentId) ?? tournaments[0] ?? null
+  const isOwnGame = Boolean(selectedGame && selectedGame.admin_id === authUserId)
+  const needsReceipt = Boolean(selectedGame && !isOwnGame && selectedGame.price_per_slot > 0)
+  const guestIsShortId = /^[a-z]{2}\d{4}$/i.test(guestName.trim())
+  const availableSlots = selectedGame ? selectedGame.max_players - occupiedSlots(selectedGame) : 0
+  const canBook = Boolean(
+    profile && selectedGame && openForBooking(selectedGame) && availableSlots >= slots &&
+    (slots === 1 || (guestName.trim() && (!guestIsShortId || friend) && !isLookingUpFriend)) &&
+    (!needsReceipt || receipt) && !isBooking,
+  )
+
+  function openBooking(game: Game) {
+    setError(null)
+    setSelectedGame(game)
+    setSlots(1)
+    setGuestName('')
+    setFriend(null)
+    setReceipt(null)
+  }
+
+  async function submitBooking(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedGame) return
+    if (!profile) {
+      setSelectedGame(null)
+      setActiveTab('profile')
+      setError('Войдите в профиль, чтобы записаться на игру.')
+      return
+    }
+    if (slots === 2 && (!guestName.trim() || (guestIsShortId && !friend))) return
+
+    setIsBooking(true)
+    setError(null)
+    try {
+      const receiptUrl = needsReceipt && receipt ? await uploadReceipt(profile.id, receipt) : null
+      await createBooking({
+        gameId: selectedGame.id,
+        slots,
+        guestName: slots === 2 && !friend ? guestName.trim() : null,
+        friendUserId: slots === 2 ? friend?.user_id ?? null : null,
+        receiptUrl,
+      })
+      setSelectedGame(null)
+      setNotice('Вы записаны. Статус оплаты можно посмотреть в разделе «Мои игры».')
+      setRefreshKey((value) => value + 1)
+      setActiveTab('my-games')
+    } catch (bookingError) {
+      setError(errorMessage(bookingError))
+    } finally {
+      setIsBooking(false)
+    }
+  }
+
+  async function submitAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pin.length < 6) {
+      setError('PIN должен содержать не менее 6 символов.')
+      return
+    }
+    setIsAuthenticating(true)
+    setError(null)
+    try {
+      const nextProfile = authMode === 'login'
+        ? await signInByNickname(nickname, pin)
+        : await registerByNickname(authName, nickname, pin)
+      setProfile(nextProfile)
+      setAuthUserId(nextProfile.id)
+      setNotice(authMode === 'login' ? 'Вы вошли в SportMatch.' : 'Профиль создан.')
+      setPin('')
+    } catch (authError) {
+      setError(errorMessage(authError))
+    } finally {
+      setIsAuthenticating(false)
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await signOut()
+      setProfile(null)
+      setAuthUserId(null)
+      setActiveTab('games')
+      setNotice('Вы вышли из профиля.')
+    } catch (signOutError) {
+      setError(errorMessage(signOutError))
+    }
+  }
+
+  async function copyPlayerId(shortId: string) {
+    try {
+      await navigator.clipboard.writeText(shortId)
+    } catch {
+      const field = document.createElement('textarea')
+      field.value = shortId
+      field.style.position = 'fixed'
+      field.style.opacity = '0'
+      document.body.append(field)
+      field.select()
+      const copied = document.execCommand('copy')
+      field.remove()
+      if (!copied) {
+        setError('Не удалось скопировать ID. Скопируйте его вручную.')
+        return
+      }
+    }
+    setNotice('ID скопирован')
+  }
+
+  async function openPlayerDetails(player: LeaderboardEntry) {
+    const requestId = ++playerDetailsRequest.current
+    setSelectedPlayer(player)
+    setPlayerRatings([])
+    setPlayerRatingsError(null)
+    setIsLoadingPlayerRatings(true)
+    try {
+      const rows = await fetchPlayerRatings(player.id)
+      if (requestId === playerDetailsRequest.current) setPlayerRatings(rows)
+    } catch (ratingError) {
+      if (requestId === playerDetailsRequest.current) setPlayerRatingsError(errorMessage(ratingError))
+    } finally {
+      if (requestId === playerDetailsRequest.current) setIsLoadingPlayerRatings(false)
+    }
+  }
+
+  function closePlayerDetails() {
+    playerDetailsRequest.current += 1
+    setSelectedPlayer(null)
+    setPlayerRatings([])
+    setPlayerRatingsError(null)
+  }
+
+  function renderGames() {
+    return (
+      <section className="page-enter space-y-5">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">SportMatch / открытые матчи</p>
+            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Игры рядом</h1>
+          </div>
+          <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:border-emerald-400">
+            Обновить
+          </button>
+        </div>
+
+        <label className="flex h-12 items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 shadow-sm">
+          <Search size={18} className="shrink-0 text-slate-400" />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-400" placeholder="Игра, спорт или площадка" />
+        </label>
+
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {([
+            ['all', 'Все'],
+            ['mini_football', 'Футбол'],
+            ['basketball', 'Баскетбол'],
+            ['volleyball', 'Волейбол'],
+          ] as Array<[Game['sport'] | 'all', string]>).map(([value, label]) => (
+            <button key={value} type="button" onClick={() => setSportFilter(value)} className={`shrink-0 rounded-lg px-4 py-2 text-sm font-bold transition ${sportFilter === value ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {isLoading && games.length === 0 ? (
+          <div className="space-y-3" aria-label="Загрузка игр">
+            <div className="skeleton h-44 rounded-lg" />
+            <div className="skeleton h-44 rounded-lg" />
+          </div>
+        ) : filteredGames.length ? (
+          <div className="grid gap-3 md:grid-cols-2">
+            {filteredGames.map((game) => {
+              const free = game.max_players - occupiedSlots(game)
+              return (
+                <button key={game.id} type="button" onClick={() => openBooking(game)} className="surface group w-full p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span className="inline-flex rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">{gameSportLabel(game.sport)}</span>
+                      <h2 className="mt-3 text-xl font-extrabold text-slate-950">{game.title}</h2>
+                    </div>
+                    <span className="rounded-md bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800">{formatMoney(game.price_per_slot, game.currency)}</span>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-3 text-sm text-slate-600">
+                    <p className="flex items-center gap-2"><CalendarDays size={16} className="text-emerald-700" />{formatDate(game.match_start_at)} · {formatTime(game.match_start_at)}</p>
+                    <p className="flex items-center gap-2"><Users size={16} className="text-emerald-700" />{free} мест свободно</p>
+                    <p className="col-span-2 flex items-center gap-2"><MapPin size={16} className="shrink-0 text-emerald-700" />{[game.venue_name, game.venue_address || game.location, game.venue_city].filter(Boolean).join(', ')}</p>
+                  </div>
+                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
+                    <span className="text-slate-500">Организатор: {game.admin_name || 'Игрок'}</span>
+                    <span className="inline-flex items-center gap-1 font-bold text-emerald-800 group-hover:gap-2">Записаться <ChevronRight size={16} /></span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <EmptyState title="Подходящих игр пока нет" detail="Смените фильтр или загляните позже." icon={Activity} />
+        )}
+      </section>
+    )
+  }
+
+  function renderChampionship() {
+    return (
+      <section className="page-enter space-y-5">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Турниры</p>
+            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Чемпионат</h1>
+          </div>
+          <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700">Обновить</button>
+        </div>
+
+        {tournaments.length > 1 && (
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {tournaments.map((tournament) => (
+              <button key={tournament.id} type="button" onClick={() => setSelectedTournamentId(tournament.id)} className={`shrink-0 rounded-lg px-4 py-2.5 text-sm font-bold ${selectedTournament?.id === tournament.id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 ring-1 ring-slate-200'}`}>
+                {tournament.title}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {!isLoading && tournaments.length === 0 ? (
+          <EmptyState title="Активных турниров пока нет" detail="Завершённые турниры скрыты из общего списка." icon={Trophy} />
+        ) : selectedTournament ? (
+          <TournamentPanel tournament={selectedTournament} registrations={registrations} isSignedIn={Boolean(profile)} />
+        ) : (
+          <div className="skeleton h-72 rounded-lg" />
+        )}
+      </section>
+    )
+  }
+
+  function renderRating() {
+    if (!profile) {
+      return (
+        <section className="page-enter">
+          <div className="mb-5"><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Игроки SportMatch</p><h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Рейтинг</h1></div>
+          <EmptyState title="Войдите, чтобы смотреть рейтинг" detail="Список и статистика игроков доступны участникам SportMatch." icon={ShieldCheck} />
+          <button type="button" onClick={() => setActiveTab('profile')} className="mt-4 h-11 w-full rounded-lg bg-emerald-600 font-bold text-white">Перейти ко входу</button>
+        </section>
+      )
+    }
+
+    return (
+      <section className="page-enter space-y-4">
+        <div className="flex items-end justify-between gap-3">
+          <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Игроки SportMatch</p><h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Рейтинг</h1></div>
+          <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700">Обновить</button>
+        </div>
+        <p className="text-sm text-slate-500">Нажмите на игрока, чтобы открыть его статистику.</p>
+        {isLoading && leaderboard.length === 0 ? (
+          <div className="space-y-3" aria-label="Загрузка рейтинга"><div className="skeleton h-24 rounded-lg" /><div className="skeleton h-24 rounded-lg" /></div>
+        ) : leaderboard.length ? (
+          <div className="space-y-2">
+            {leaderboard.map((player, index) => {
+              const winRate = player.matches_played > 0 ? Math.round(player.wins * 100 / player.matches_played) : 0
+              return (
+                <article key={player.id} className="surface flex items-center gap-2 p-3">
+                  <button type="button" onClick={() => void openPlayerDetails(player)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <span className={`grid size-9 shrink-0 place-items-center rounded-lg text-xs font-extrabold ${index < 3 ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-600'}`}>{index + 1}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-extrabold text-slate-950">{player.name}{player.id === profile.id ? ' · Вы' : ''}</span>
+                      <span className="mt-0.5 block text-xs text-slate-500">{player.matches_played} игр · {player.wins} побед · {winRate}%</span>
+                    </span>
+                    <span className="shrink-0 rounded-md bg-amber-50 px-2.5 py-1.5 text-sm font-extrabold text-amber-900">★ {player.rating.toFixed(1)}</span>
+                  </button>
+                  {player.short_id && <CopyIdButton shortId={player.short_id} onCopy={copyPlayerId} />}
+                </article>
+              )
+            })}
+          </div>
+        ) : !isLoading ? (
+          <EmptyState title="Игроков пока нет в рейтинге" detail="Статистика появится после завершённых матчей и оценок." icon={ShieldCheck} />
+        ) : null}
+      </section>
+    )
+  }
+
+  function renderMyGames() {
+    if (!profile) {
+      return <AuthPrompt onOpenProfile={() => setActiveTab('profile')} />
+    }
+    return (
+      <section className="page-enter space-y-4">
+        <div className="flex items-end justify-between gap-3">
+          <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Ваш календарь</p><h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Мои игры</h1></div>
+          <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700">Обновить</button>
+        </div>
+        {myBookings.length ? myBookings.map((booking) => (
+          <BookingCard key={booking.id} booking={booking} />
+        )) : !isLoading ? <EmptyState title="Записей пока нет" detail="Выберите игру и забронируйте место." icon={CalendarDays} /> : <div className="skeleton h-40 rounded-lg" />}
+      </section>
+    )
+  }
+
+  function renderProfile() {
+    if (isProfileLoading) return <div className="skeleton h-56 rounded-lg" />
+    if (!profile) {
+      return (
+        <section className="page-enter mx-auto w-full max-w-md space-y-5">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">SportMatch</p>
+            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">{authMode === 'login' ? 'Вход в профиль' : 'Новый профиль'}</h1>
+          </div>
+          <div className="surface p-5 sm:p-6">
+            <div className="mb-5 flex rounded-lg bg-slate-100 p-1">
+              <button type="button" onClick={() => { setAuthMode('login'); setError(null) }} className={`flex-1 rounded-md py-2 text-sm font-bold ${authMode === 'login' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-500'}`}>Войти</button>
+              <button type="button" onClick={() => { setAuthMode('register'); setError(null) }} className={`flex-1 rounded-md py-2 text-sm font-bold ${authMode === 'register' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-500'}`}>Регистрация</button>
+            </div>
+            <form onSubmit={submitAuth} className="space-y-4">
+              {authMode === 'register' && <Field label="Имя" value={authName} onChange={setAuthName} autoComplete="name" required />}
+              <Field label="Никнейм" value={nickname} onChange={setNickname} autoComplete="username" minLength={3} required />
+              <Field label="PIN (не менее 6 символов)" value={pin} onChange={setPin} type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={6} required />
+              <button type="submit" disabled={isAuthenticating || !hasSupabaseConfig} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 font-extrabold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+                {isAuthenticating ? 'Проверяем…' : authMode === 'login' ? 'Войти' : 'Создать профиль'}
+              </button>
+            </form>
+            <p className="mt-4 text-xs leading-5 text-slate-500">Вход использует тот же никнейм и PIN, что и Android-приложение.</p>
+          </div>
+        </section>
+      )
+    }
+    return (
+      <section className="page-enter mx-auto w-full max-w-lg space-y-4">
+        <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Аккаунт</p><h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Профиль</h1></div>
+        <div className="surface p-5">
+          <div className="flex items-center gap-4">
+            <div className="grid size-14 place-items-center rounded-lg bg-emerald-100 text-lg font-black text-emerald-800">SM</div>
+            <div className="min-w-0"><p className="truncate text-xl font-extrabold text-slate-950">{profile.name || profile.nickname || 'Игрок'}</p><p className="text-sm text-slate-500">{profile.nickname ? `@${profile.nickname}` : 'Профиль SportMatch'}</p></div>
+          </div>
+          <div className="mt-5 grid grid-cols-2 gap-3">
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-xs font-semibold text-slate-500">ID игрока</p>
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <p className="truncate text-sm font-extrabold text-slate-900">{profile.public_id || 'Назначается'}</p>
+                {profile.public_id && <CopyIdButton shortId={profile.public_id} onCopy={copyPlayerId} />}
+              </div>
+            </div>
+            <InfoTile label="Роль" value={profile.is_owner ? 'Владелец' : 'Участник'} />
+            <InfoTile label="Возраст" value={profile.age ? `${profile.age} лет` : 'Не указан'} />
+            <InfoTile label="Телефон" value={profile.phone || 'Не указан'} />
+            <InfoTile label="Позиция" value={profile.player_position || 'Не указана'} />
+            <InfoTile label="Рейтинг" value={`${Number(profile.rating || 5).toFixed(1)} / 10`} />
+          </div>
+          <button type="button" onClick={() => void handleSignOut()} className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 text-sm font-bold text-slate-700 hover:border-rose-300 hover:text-rose-700"><LogOut size={17} />Выйти</button>
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="app-header sticky top-0 z-30 flex items-center justify-between border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-md sm:px-6">
+        <button type="button" onClick={() => setActiveTab('games')} className="flex min-w-0 items-center gap-3 text-left" aria-label="SportMatch, игры">
+          <span className="grid size-11 shrink-0 place-items-center rounded-lg bg-emerald-600 text-sm font-black text-white shadow-sm">SM</span>
+          <span className="min-w-0"><span className="block truncate text-base font-extrabold leading-tight text-slate-950">SportMatch</span><span className="block truncate text-xs text-slate-500">Играй своей командой</span></span>
+        </button>
+        <button type="button" onClick={() => setActiveTab('profile')} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-emerald-50 px-3 text-sm font-bold text-emerald-800">
+          <CircleUserRound size={17} />{profile?.nickname || 'Войти'}
+        </button>
+      </header>
+
+      <main className="main-content">
+        {!hasSupabaseConfig && (
+          <div className="mb-5 flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <CircleAlert size={19} className="mt-0.5 shrink-0" />
+            <p>Подключите Supabase: скопируйте <code className="rounded bg-amber-100 px-1.5 py-0.5">.env.example</code> в <code className="rounded bg-amber-100 px-1.5 py-0.5">.env.local</code> и заполните URL и anon key.</p>
+          </div>
+        )}
+        {notice && <div role="status" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900"><span>{notice}</span><button type="button" onClick={() => setNotice(null)} aria-label="Скрыть сообщение"><X size={17} /></button></div>}
+        {error && <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"><span>{error}</span><button type="button" onClick={() => setError(null)} aria-label="Скрыть ошибку"><X size={17} /></button></div>}
+
+        {activeTab === 'games' && renderGames()}
+        {activeTab === 'championship' && renderChampionship()}
+        {activeTab === 'rating' && renderRating()}
+        {activeTab === 'my-games' && renderMyGames()}
+        {activeTab === 'profile' && renderProfile()}
+      </main>
+
+      <nav className="mobile-tabs fixed inset-x-0 bottom-0 z-40 mx-auto grid w-full max-w-[980px] grid-cols-5 border-t border-slate-200 bg-white/96 px-1 pt-2 shadow-[0_-8px_24px_rgba(27,39,50,0.06)] backdrop-blur-md md:rounded-t-lg" aria-label="Основная навигация">
+        {tabs.map(({ id, label, icon: Icon }) => {
+          const selected = id === activeTab
+          return (
+            <button key={id} type="button" aria-current={selected ? 'page' : undefined} onClick={() => { setError(null); setActiveTab(id) }} className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-[10px] font-bold leading-tight transition sm:text-xs ${selected ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-800'}`}>
+              <Icon size={20} strokeWidth={selected ? 2.5 : 2} />
+              <span className="truncate">{label}</span>
+            </button>
+          )
+        })}
+      </nav>
+
+      {selectedPlayer && <PlayerDetailsDialog player={selectedPlayer} ratings={playerRatings} isLoading={isLoadingPlayerRatings} error={playerRatingsError} onClose={closePlayerDetails} onCopyId={copyPlayerId} />}
+
+      {selectedGame && (
+        <BookingSheet
+          game={selectedGame}
+          slots={slots}
+          guestName={guestName}
+          friend={friend}
+          friendMessage={friendMessage}
+          isLookingUpFriend={isLookingUpFriend}
+          receipt={receipt}
+          isSignedIn={Boolean(profile)}
+          isOwnGame={isOwnGame}
+          needsReceipt={needsReceipt}
+          availableSlots={availableSlots}
+          canBook={canBook}
+          isBooking={isBooking}
+          onClose={() => setSelectedGame(null)}
+          onSlotsChange={setSlots}
+          onGuestChange={setGuestName}
+          onReceiptChange={setReceipt}
+          onSubmit={submitBooking}
+        />
+      )}
+    </div>
+  )
+}
+
+function EmptyState({ title, detail, icon: Icon }: { title: string; detail: string; icon: LucideIcon }) {
+  return (
+    <div className="surface flex min-h-52 flex-col items-center justify-center px-6 py-10 text-center">
+      <span className="mb-4 grid size-12 place-items-center rounded-lg bg-emerald-50 text-emerald-700"><Icon size={23} /></span>
+      <h2 className="text-lg font-extrabold text-slate-950">{title}</h2>
+      <p className="mt-1 max-w-xs text-sm leading-6 text-slate-500">{detail}</p>
+    </div>
+  )
+}
+
+function AuthPrompt({ onOpenProfile }: { onOpenProfile: () => void }) {
+  return <div className="page-enter"><div className="mb-5"><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Ваш календарь</p><h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Мои игры</h1></div><EmptyState title="Войдите, чтобы посмотреть записи" detail="Ваши брони и статусы оплаты доступны в профиле." icon={CalendarDays} /><button type="button" onClick={onOpenProfile} className="mt-4 h-11 w-full rounded-lg bg-emerald-600 font-bold text-white">Перейти ко входу</button></div>
+}
+
+function Field({ label, value, onChange, type = 'text', autoComplete, minLength, required }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  type?: string
+  autoComplete?: string
+  minLength?: number
+  required?: boolean
+}) {
+  return <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">{label}</span><input type={type} value={value} onChange={(event) => onChange(event.target.value)} autoComplete={autoComplete} minLength={minLength} required={required} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950 placeholder:text-slate-400" /></label>
+}
+
+function InfoTile({ label, value }: { label: string; value: string }) {
+  return <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs font-semibold text-slate-500">{label}</p><p className="mt-1 truncate text-sm font-extrabold text-slate-900">{value}</p></div>
+}
+
+function CopyIdButton({ shortId, onCopy }: { shortId: string; onCopy: (value: string) => void | Promise<void> }) {
+  return (
+    <button type="button" title="Скопировать ID" aria-label={`Скопировать ID ${shortId}`} onClick={(event) => { event.stopPropagation(); void onCopy(shortId) }} className="grid size-9 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-emerald-800 hover:border-emerald-400 hover:bg-emerald-50">
+      <Copy size={16} />
+    </button>
+  )
+}
+
+function PlayerDetailsDialog({ player, ratings, isLoading, error, onClose, onCopyId }: {
+  player: LeaderboardEntry
+  ratings: PlayerRating[]
+  isLoading: boolean
+  error: string | null
+  onClose: () => void
+  onCopyId: (value: string) => void | Promise<void>
+}) {
+  const winRate = player.matches_played > 0 ? Math.round(player.wins * 100 / player.matches_played) : 0
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="player-stat-title" className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-xl bg-white p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Статистика игрока</p>
+            <h2 id="player-stat-title" className="mt-1 truncate text-2xl font-extrabold text-slate-950">{player.name}</h2>
+            {player.short_id && <div className="mt-2 flex items-center gap-2"><span className="font-mono text-sm font-bold text-emerald-800">{player.short_id}</span><CopyIdButton shortId={player.short_id} onCopy={onCopyId} /></div>}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Закрыть статистику" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button>
+        </div>
+
+        <div className="mt-5 grid grid-cols-3 gap-2">
+          <InfoTile label="Рейтинг" value={`${player.rating.toFixed(1)} / 10`} />
+          <InfoTile label="Матчей" value={String(player.matches_played)} />
+          <InfoTile label="Побед" value={`${player.wins} · ${winRate}%`} />
+        </div>
+
+        <div className="mt-5">
+          <h3 className="mb-3 text-sm font-extrabold text-slate-900">Полученные оценки</h3>
+          {isLoading ? <div className="skeleton h-20 rounded-lg" /> : error ? <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p> : ratings.length ? (
+            <div className="space-y-2">
+              {ratings.map((rating) => <div key={rating.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2.5"><span className="text-sm text-slate-600">{rating.created_at ? formatFullDate(rating.created_at) : 'Оценка'}</span><strong className="text-sm text-emerald-800">{rating.score} / 10</strong></div>)}
+            </div>
+          ) : <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500">Оценок пока нет.</p>}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function BookingCard({ booking }: { booking: MyBooking }) {
+  const game = booking.games
+  const statusLabel = booking.payment_status === 'confirmed'
+    ? 'Подтверждена'
+    : booking.payment_status === 'rejected' ? 'Отклонена' : 'На проверке'
+  const statusColor = booking.payment_status === 'confirmed'
+    ? 'bg-emerald-50 text-emerald-800'
+    : booking.payment_status === 'rejected' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-800'
+  return (
+    <article className="surface p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div><p className="text-xs font-bold text-emerald-700">{game ? gameSportLabel(game.sport) : 'Матч'}</p><h2 className="mt-1 text-lg font-extrabold text-slate-950">{game?.title || 'Игра'}</h2></div>
+        <span className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-bold ${statusColor}`}>{statusLabel}</span>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm text-slate-600"><span className="inline-flex items-center gap-1.5"><CalendarDays size={15} />{game ? formatDate(game.match_start_at) : 'Дата уточняется'}</span><span className="inline-flex items-center gap-1.5"><Users size={15} />{booking.slots_count} {booking.slots_count === 1 ? 'место' : 'места'}</span><span>{formatMoney(booking.amount, booking.currency || game?.currency || 'сом')}</span></div>
+    </article>
+  )
+}
+
+function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament: Tournament; registrations: TournamentRegistration[]; isSignedIn: boolean }) {
+  const slots = tournament.team_slots || []
+  const teams = slots.filter((slot) => Boolean(slot.team_name?.trim()))
+  const capacity = tournament.teams_count || slots.length
+  const visibleRegistrations = registrations.filter((item) => item.tournament_id === tournament.id)
+  const approved = visibleRegistrations.filter((item) => ['approved', 'confirmed'].includes(item.status))
+  const byId = new Map(approved.map((item) => [item.id, item]))
+  const rosters = teams.map((slot) => {
+    const registration = (slot.registration_id ? byId.get(slot.registration_id) : undefined) ||
+      approved.find((item) => item.team_name.toLowerCase() === slot.team_name?.toLowerCase())
+    return { name: slot.team_name || 'Команда', players: registration?.squad_players || [] }
+  })
+  const statusLabel = tournament.status === 'active' ? 'Идёт' : 'Регистрация'
+
+  return (
+    <article className="page-enter space-y-4">
+      <div className="surface overflow-hidden">
+        <div className="h-1.5 bg-emerald-500" />
+        <div className="p-4 sm:p-5">
+          <div className="flex items-start justify-between gap-3"><div><span className="inline-flex rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">{tournamentSportLabel(tournament.sport_type)}</span><h2 className="mt-3 text-2xl font-extrabold leading-tight text-slate-950">{tournament.title}</h2></div><span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700">{statusLabel}</span></div>
+          <div className="mt-4 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-4">
+            <InfoTile label="Команд" value={`${teams.length} / ${capacity || '—'}`} />
+            <InfoTile label="Старт" value={formatFullDate(tournament.start_date)} />
+            <InfoTile label="Взнос" value={formatMoney(tournament.entry_fee, tournament.currency)} />
+            <InfoTile label="Площадок" value={String(tournament.courts_count)} />
+          </div>
+          {tournament.venue && <p className="mt-4 flex items-center gap-2 text-sm text-slate-600"><MapPin size={16} />{tournament.venue}</p>}
+        </div>
+      </div>
+
+      <div className="surface p-4 sm:p-5">
+        <div className="mb-3 flex items-center justify-between"><h3 className="text-base font-extrabold text-slate-950">Слоты команд</h3><span className="text-xs font-semibold text-slate-500">{slots.length} мест</span></div>
+        {slots.length ? <div className="grid gap-2 sm:grid-cols-2">
+          {slots.map((slot) => {
+            const registration = slot.registration_id ? visibleRegistrations.find((item) => item.id === slot.registration_id) : null
+            const name = slot.team_name || (slot.reserved ? slot.pending_team || 'Заявка на проверке' : 'Свободно')
+            return <div key={slot.number} className={`rounded-lg px-3 py-3 ${slot.team_name ? 'bg-emerald-50' : slot.reserved ? 'bg-amber-50' : 'bg-slate-50'}`}>
+              <div className="flex items-center justify-between gap-2"><span className="text-sm font-bold text-slate-800">{slot.number}. {name}</span>{slot.team_name ? <Check size={16} className="shrink-0 text-emerald-700" /> : null}</div>
+              {slot.team_name && registration?.squad_players?.length ? <p className="mt-1.5 text-xs leading-5 text-slate-600">{registration.squad_players.join(', ')}</p> : null}
+            </div>
+          })}
+        </div> : <p className="text-sm text-slate-500">Слоты ещё не опубликованы.</p>}
+        {isSignedIn && teams.length > 0 && !approved.length && <p className="mt-3 text-xs leading-5 text-slate-500">Составы доступны согласно правилам приватности Supabase.</p>}
+      </div>
+
+      {rosters.some((item) => item.players.length > 0) && (
+        <div className="surface p-4 sm:p-5">
+          <h3 className="mb-3 text-base font-extrabold text-slate-950">Составы команд</h3>
+          <div className="space-y-2">
+            {rosters.filter((item) => item.players.length > 0).map((team) => <div key={team.name} className="rounded-lg border border-slate-100 p-3"><p className="font-bold text-slate-900">{team.name}</p><p className="mt-1 text-sm leading-6 text-slate-600">{team.players.join(', ')}</p></div>)}
+          </div>
+        </div>
+      )}
+
+      {tournament.matches?.length > 0 && <div className="surface p-4 sm:p-5"><h3 className="mb-3 text-base font-extrabold text-slate-950">Матчи</h3><div className="space-y-2">{tournament.matches.map((match) => <div key={match.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-3 text-sm"><span className="min-w-0 truncate font-semibold">{match.team_a || 'Команда'} <span className="text-slate-400">—</span> {match.team_b || 'Команда'}</span><strong className="shrink-0">{match.score_a ?? '·'} : {match.score_b ?? '·'}</strong></div>)}</div></div>}
+    </article>
+  )
+}
+
+function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isBooking, onClose, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
+  game: Game
+  slots: 1 | 2
+  guestName: string
+  friend: MatchFriend | null
+  friendMessage: string | null
+  isLookingUpFriend: boolean
+  receipt: File | null
+  isSignedIn: boolean
+  isOwnGame: boolean
+  needsReceipt: boolean
+  availableSlots: number
+  canBook: boolean
+  isBooking: boolean
+  onClose: () => void
+  onSlotsChange: (value: 1 | 2) => void
+  onGuestChange: (value: string) => void
+  onReceiptChange: (value: File | null) => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+}) {
+  const shortId = /^[a-z]{2}\d{4}$/i.test(guestName.trim())
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="booking-title" className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-xl bg-white p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6">
+        <div className="mb-5 flex items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Запись на матч</p><h2 id="booking-title" className="mt-1 text-2xl font-extrabold text-slate-950">{game.title}</h2><p className="mt-1 text-sm text-slate-500">{formatDate(game.match_start_at)} · {formatTime(game.match_start_at)} · {game.location}</p></div><button type="button" onClick={onClose} aria-label="Закрыть" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button></div>
+
+        <form onSubmit={onSubmit} className="space-y-5">
+          <fieldset><legend className="mb-2 text-sm font-extrabold text-slate-800">Формат участия</legend><div className="grid grid-cols-2 gap-2">
+            <SlotChoice selected={slots === 1} title="Только я" detail={formatMoney(game.price_per_slot, game.currency)} onClick={() => onSlotsChange(1)} />
+            <SlotChoice selected={slots === 2} title="Я + Друг" detail={formatMoney(game.price_per_slot * 2, game.currency)} onClick={() => onSlotsChange(2)} />
+          </div></fieldset>
+
+          {slots === 2 && <div className="space-y-2"><label htmlFor="guest-name" className="text-sm font-extrabold text-slate-800">Имя друга или короткий ID</label><input id="guest-name" value={guestName} onChange={(event) => onGuestChange(event.target.value)} maxLength={64} className="h-12 w-full rounded-lg border border-slate-300 px-3.5 text-base" placeholder="Например: Алексей или SM1234" />
+            {isLookingUpFriend && <p className="text-sm text-slate-500">Ищем игрока по ID…</p>}
+            {friend && <p className="flex items-center gap-2 text-sm font-semibold text-emerald-800"><Check size={16} />{friend.name} · {friend.public_id}</p>}
+            {!friend && friendMessage && <p className={`text-sm ${shortId ? 'text-rose-700' : 'text-slate-500'}`}>{friendMessage}</p>}
+            {!shortId && guestName.trim() && <p className="text-sm text-slate-500">Текстовое имя будет добавлено как гость без профиля.</p>}
+          </div>}
+
+          <div className="rounded-lg bg-slate-50 p-3.5 text-sm">
+            <div className="flex items-center justify-between gap-3"><span className="text-slate-600">Свободно мест</span><strong className={availableSlots < slots ? 'text-rose-700' : 'text-slate-950'}>{availableSlots}</strong></div>
+            <div className="mt-2 flex items-center justify-between gap-3"><span className="text-slate-600">Итого</span><strong className="text-base text-slate-950">{formatMoney(game.price_per_slot * slots, game.currency)}</strong></div>
+          </div>
+
+          {isOwnGame ? <p className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">Вы организатор этой игры, оплата не требуется.</p> : needsReceipt && <div className="space-y-2"><p className="text-sm font-bold text-slate-800">Оплата организатору</p><p className="rounded-lg border border-slate-200 bg-white p-3 font-mono text-sm text-slate-800">{game.admin_card_number || 'Реквизиты не указаны'}</p><label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-700 hover:border-emerald-500"><FileUp size={18} />{receipt ? receipt.name : 'Прикрепить чек'}<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => onReceiptChange(event.target.files?.[0] || null)} /></label><p className="text-xs text-slate-500">JPG, PNG или WebP, до 8 МБ.</p></div>}
+
+          {!isSignedIn && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Перед записью войдите в профиль.</p>}
+          <button type="submit" disabled={!canBook} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{isBooking ? 'Записываем…' : isOwnGame || !needsReceipt ? 'Записаться' : 'Оплатил, записаться'}</button>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+function SlotChoice({ selected, title, detail, onClick }: { selected: boolean; title: string; detail: string; onClick: () => void }) {
+  return <button type="button" aria-pressed={selected} onClick={onClick} className={`min-h-[72px] rounded-lg border px-3 py-3 text-left transition ${selected ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-300'}`}><span className="block text-sm font-extrabold">{title}</span><span className={`mt-1 block text-xs ${selected ? 'text-emerald-50' : 'text-slate-500'}`}>{detail}</span></button>
+}
+
+export default App

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "138202738776",
+    "project_id": "sport-match-153fb",
+    "storage_bucket": "sport-match-153fb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:138202738776:android:76c742437512b9f93a9a2d",
+        "android_client_info": {
+          "package_name": "com.sportmatch"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "138202738776-b2i0q1nog09qbnhg0d42c1a31hce1g3l.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sportmatch",
+            "certificate_hash": "91fb42d4a3b5ed4183da52fa4caf72387ff55d75"
+          }
+        },
+        {
+          "client_id": "138202738776-dbnk0i18n5ffm5ktgrp5roif6q84i1vt.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCIViKLY7i4KdKctfXWadN4vpIig63Bg0s"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "138202738776-dbnk0i18n5ffm5ktgrp5roif6q84i1vt.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
