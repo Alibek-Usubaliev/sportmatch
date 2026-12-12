@@ -20,6 +20,7 @@ import {
 import {
   createBooking,
   createGame,
+  completeProfileSetup,
   fetchGames,
   fetchLeaderboard,
   fetchMyBookings,
@@ -117,6 +118,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<TabId>('games')
   const [profile, setProfile] = useState<Profile | null>(null)
   const [authUserId, setAuthUserId] = useState<string | null>(null)
+  const [needsProfileSetup, setNeedsProfileSetup] = useState(false)
   const [games, setGames] = useState<Game[]>([])
   const [gamesLoadedKey, setGamesLoadedKey] = useState<number | null>(null)
   const [tournaments, setTournaments] = useState<Tournament[]>([])
@@ -177,6 +179,7 @@ function App() {
 
     const loadProfileFor = async (userId: string | null) => {
       setAuthUserId(userId)
+      setNeedsProfileSetup(false)
       if (!userId) {
         setProfile(null)
         setIsProfileLoading(false)
@@ -185,9 +188,28 @@ function App() {
       setIsProfileLoading(true)
       try {
         const nextProfile = await getProfile(userId)
-        if (mounted) setProfile(nextProfile)
+        if (mounted) {
+          setProfile(nextProfile)
+          const needsSetup = !nextProfile?.name?.trim() || !nextProfile?.nickname?.trim()
+          setNeedsProfileSetup(needsSetup)
+          if (needsSetup) {
+            const { data: { user }, error: userError } = await supabase.auth.getUser()
+            if (userError) throw userError
+            const metadata = user?.user_metadata
+            setProfileForm({
+              name: nextProfile?.name || metadata?.name || metadata?.full_name || user?.email?.split('@')[0] || '',
+              nickname: nextProfile?.nickname || metadata?.nickname || '',
+              age: nextProfile?.age == null ? '' : String(nextProfile.age),
+              phone: nextProfile?.phone || '',
+              player_position: nextProfile?.player_position || '',
+            })
+          }
+        }
       } catch (loadError) {
-        if (mounted) setError(errorMessage(loadError))
+        if (mounted) {
+          setNeedsProfileSetup(false)
+          setError(errorMessage(loadError))
+        }
       } finally {
         if (mounted) setIsProfileLoading(false)
       }
@@ -458,6 +480,10 @@ function App() {
       return
     }
     if (slots === 2 && (!guestName.trim() || (guestIsShortId && !friend))) return
+    if (needsReceipt && !receipt) {
+      setError('Прикрепите чек об оплате, прежде чем отправлять заявку на проверку.')
+      return
+    }
 
     setIsBooking(true)
     setError(null)
@@ -508,11 +534,71 @@ function App() {
     }
   }
 
+  async function signInWithGoogle() {
+    setIsAuthenticating(true)
+    setError(null)
+    try {
+      const { error: authError } = await getSupabase().auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+      })
+      if (authError) throw authError
+    } catch (authError) {
+      setError(errorMessage(authError))
+      setIsAuthenticating(false)
+    }
+  }
+
+  async function submitProfileSetup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!authUserId) return
+    const name = profileForm.name.trim()
+    const nextNickname = profileForm.nickname.trim()
+    const ageValue = profileForm.age.trim()
+    const age = ageValue ? Number(ageValue) : null
+    if (!name || !nextNickname) {
+      setError('Укажите имя и никнейм, чтобы завершить регистрацию.')
+      return
+    }
+    if (name.length > 80) {
+      setError('Имя не должно быть длиннее 80 символов.')
+      return
+    }
+    if (nextNickname.length < 3 || nextNickname.length > 32) {
+      setError('Никнейм должен содержать от 3 до 32 символов.')
+      return
+    }
+    if (age !== null && (!Number.isInteger(age) || age < 1 || age > 120)) {
+      setError('Возраст должен быть целым числом от 1 до 120.')
+      return
+    }
+
+    setIsSavingProfile(true)
+    setError(null)
+    try {
+      const completedProfile = await completeProfileSetup({
+        name,
+        nickname: nextNickname,
+        age,
+        phone: profileForm.phone.trim() || null,
+        player_position: profileForm.player_position.trim() || null,
+      })
+      setProfile(completedProfile)
+      setNeedsProfileSetup(false)
+      setNotice('Регистрация завершена. Профиль доступен в общих таблицах и рейтинге.')
+    } catch (profileError) {
+      setError(errorMessage(profileError))
+    } finally {
+      setIsSavingProfile(false)
+    }
+  }
+
   async function handleSignOut() {
     try {
       await signOut()
       setProfile(null)
       setAuthUserId(null)
+      setNeedsProfileSetup(false)
       setActiveTab('games')
       setNotice('Вы вышли из профиля.')
     } catch (signOutError) {
@@ -788,6 +874,29 @@ function App() {
 
   function renderProfile() {
     if (isProfileLoading) return <div className="skeleton h-56 rounded-lg" />
+    if (authUserId && needsProfileSetup) {
+      return (
+        <section className="page-enter mx-auto w-full max-w-md space-y-5">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Завершение регистрации</p>
+            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Ваш профиль</h1>
+            <p className="mt-2 text-sm leading-6 text-slate-600">Укажите никнейм и основные данные, чтобы участвовать в играх и рейтинге SportMatch.</p>
+          </div>
+          <div className="surface p-5 sm:p-6">
+            <form onSubmit={submitProfileSetup} className="space-y-4">
+              <Field label="Имя" value={profileForm.name} onChange={(value) => setProfileForm((form) => ({ ...form, name: value }))} autoComplete="name" maxLength={80} required />
+              <Field label="Никнейм" value={profileForm.nickname} onChange={(value) => setProfileForm((form) => ({ ...form, nickname: value }))} autoComplete="username" minLength={3} maxLength={32} required />
+              <Field label="Возраст" value={profileForm.age} onChange={(value) => setProfileForm((form) => ({ ...form, age: value }))} type="number" min={1} max={120} />
+              <Field label="Телефон" value={profileForm.phone} onChange={(value) => setProfileForm((form) => ({ ...form, phone: value }))} type="tel" autoComplete="tel" maxLength={32} />
+              <Field label="Позиция" value={profileForm.player_position} onChange={(value) => setProfileForm((form) => ({ ...form, player_position: value }))} maxLength={64} />
+              <button type="submit" disabled={isSavingProfile} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                {isSavingProfile ? 'Сохраняем…' : 'Завершить регистрацию'}
+              </button>
+            </form>
+          </div>
+        </section>
+      )
+    }
     if (!profile) {
       return (
         <section className="page-enter mx-auto w-full max-w-md space-y-5">
@@ -808,6 +917,11 @@ function App() {
                 {isAuthenticating ? 'Проверяем…' : authMode === 'login' ? 'Войти' : 'Создать профиль'}
               </button>
             </form>
+            <div className="my-4 flex items-center gap-3 text-xs font-semibold text-slate-400"><span className="h-px flex-1 bg-slate-200" />или<span className="h-px flex-1 bg-slate-200" /></div>
+            <button type="button" onClick={() => void signInWithGoogle()} disabled={isAuthenticating || !hasSupabaseConfig} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 font-extrabold text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
+              <span aria-hidden="true" className="text-lg font-black text-blue-600">G</span>
+              {isAuthenticating ? 'Переходим к Google…' : 'Войти через Google'}
+            </button>
             <p className="mt-4 text-xs leading-5 text-slate-500">Вход использует тот же никнейм и PIN, что и Android-приложение.</p>
           </div>
         </section>
@@ -1162,7 +1276,7 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
             <div className="mt-2 flex items-center justify-between gap-3"><span className="text-slate-600">Итого</span><strong className="text-base text-slate-950">{formatMoney(game.price_per_slot * slots, game.currency)}</strong></div>
           </div>
 
-          {isOwnGame ? <p className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">Вы организатор этой игры, оплата не требуется.</p> : needsReceipt && <div className="space-y-2"><p className="text-sm font-bold text-slate-800">Оплата организатору</p><p className="rounded-lg border border-slate-200 bg-white p-3 font-mono text-sm text-slate-800">{game.admin_card_number || 'Реквизиты не указаны'}</p><label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-700 hover:border-emerald-500"><FileUp size={18} />{receipt ? receipt.name : 'Прикрепить чек'}<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => onReceiptChange(event.target.files?.[0] || null)} /></label><p className="text-xs text-slate-500">JPG, PNG или WebP, до 8 МБ.</p></div>}
+          {isOwnGame ? <p className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">Вы организатор этой игры, оплата не требуется.</p> : needsReceipt && <div className="space-y-2"><p className="text-sm font-bold text-slate-800">Оплата организатору</p><p className="rounded-lg border border-slate-200 bg-white p-3 font-mono text-sm text-slate-800">{game.admin_card_number || 'Реквизиты не указаны'}</p><label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-700 hover:border-emerald-500"><FileUp size={18} />{receipt ? receipt.name : 'Прикрепить чек'}<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => onReceiptChange(event.target.files?.[0] || null)} /></label><p className="text-xs text-slate-500">JPG, PNG или WebP, до 8 МБ.</p>{!receipt && <p role="alert" className="text-sm font-semibold text-rose-700">Прикрепите чек, чтобы отправить заявку владельцу на подтверждение оплаты.</p>}</div>}
 
           {!isSignedIn && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Перед записью войдите в профиль.</p>}
           <button type="submit" disabled={!canBook} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{isBooking ? 'Записываем…' : isAlreadyBooked ? 'Вы уже записаны' : isOwnGame || !needsReceipt ? 'Записаться' : 'Оплатил, записаться'}</button>

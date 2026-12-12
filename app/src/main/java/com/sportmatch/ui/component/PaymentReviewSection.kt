@@ -2,6 +2,7 @@ package com.sportmatch.ui.component
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sportmatch.ui.theme.SportMatchColors
 import com.sportmatch.ui.viewmodel.PaymentReviewViewModel
 
@@ -44,7 +46,7 @@ fun LazyListScope.paymentReviewItems(
             receiptPath = game.creatorFeeReceiptUrl,
             viewModel = viewModel,
             busy = state.busyId != null,
-            approveLabel = "Подтвердить и опубликовать",
+            approveLabel = "Подтвердить",
             onApprove = { viewModel.reviewGame(game.id, true) },
             onReject = { viewModel.reviewGame(game.id, false) }
         )
@@ -63,7 +65,7 @@ fun LazyListScope.paymentReviewItems(
             receiptPath = registration.receiptUrl,
             viewModel = viewModel,
             busy = state.busyId != null,
-            approveLabel = "Принять команду",
+            approveLabel = "Подтвердить",
             onApprove = { viewModel.reviewRegistration(registration, true) },
             onReject = { viewModel.reviewRegistration(registration, false) }
         )
@@ -83,7 +85,7 @@ fun LazyListScope.paymentReviewItems(
             receiptPath = booking.receiptUrl,
             viewModel = viewModel,
             busy = state.busyId != null,
-            approveLabel = "Подтвердить оплату",
+            approveLabel = "Подтвердить",
             onApprove = { viewModel.reviewBooking(booking.id, true) },
             onReject = { viewModel.reviewBooking(booking.id, false) }
         )
@@ -112,26 +114,37 @@ private fun ReviewCard(
             Text(title, style = MaterialTheme.typography.titleMedium)
             lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
             ReceiptImage(path = receiptPath, loader = viewModel::receiptBytes)
+            if (receiptPath.isNullOrBlank()) {
+                Text(
+                    text = "Нет чека. Подтверждение оплаты недоступно.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = onApprove,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text(approveLabel, maxLines = 1, softWrap = false)
+                if (!receiptPath.isNullOrBlank()) {
+                    Button(
+                        onClick = onApprove,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                    ) {
+                        Text(approveLabel, maxLines = 1, softWrap = false, fontSize = 12.sp)
+                    }
                 }
-                Button(
+                OutlinedButton(
                     onClick = onReject,
                     enabled = !busy,
-                    modifier = Modifier.weight(0.8f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text("Отклонить", maxLines = 1, softWrap = false)
+                    Text("Отклонить", maxLines = 1, softWrap = false, fontSize = 12.sp)
                 }
             }
         }

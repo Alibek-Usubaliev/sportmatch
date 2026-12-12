@@ -74,16 +74,19 @@ class PaymentReviewViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(
                     isOwner = isOwner,
                     isLoading = false,
-                    pendingGames = pendingGames,
+                    pendingGames = pendingGames.filter { !it.creatorFeeReceiptUrl.isNullOrBlank() },
                     pendingRegistrations = if (isOwner) {
-                        registrations.filter { it.registration.status == TournamentRegistration.STATUS_PENDING }
+                        registrations.filter {
+                            it.registration.status == TournamentRegistration.STATUS_PENDING &&
+                                !it.registration.receiptUrl.isNullOrBlank()
+                        }
                     } else {
                         emptyList()
                     },
                     myRegistrations = registrations.filter { it.registration.userId == userId },
                     pendingBookings = createdGames.flatMap { game ->
                         game.bookedPlayers
-                            .filter { it.isPending && it.userId != userId }
+                            .filter { it.isPending && it.userId != userId && !it.receiptUrl.isNullOrBlank() }
                             .map { BookingItem(it, game.title, game.currency) }
                     }
                 )
@@ -98,25 +101,54 @@ class PaymentReviewViewModel @Inject constructor(
         }
     }
 
-    fun reviewGame(gameId: String, approve: Boolean) = act(
-        id = gameId,
-        failure = "Не удалось обработать оплату создания игры.",
-        success = if (approve) "Оплата подтверждена, игра опубликована." else "Игра отклонена."
-    ) { paymentRepository.reviewGameCreation(gameId, approve) }
+    fun reviewGame(gameId: String, approve: Boolean) {
+        if (approve && _uiState.value.pendingGames.none {
+                it.id == gameId && !it.creatorFeeReceiptUrl.isNullOrBlank()
+            }) {
+            rejectMissingReceipt()
+            return
+        }
+        act(
+            id = gameId,
+            failure = "Не удалось обработать оплату создания игры.",
+            success = if (approve) "Оплата подтверждена, игра опубликована." else "Игра отклонена."
+        ) { paymentRepository.reviewGameCreation(gameId, approve) }
+    }
 
-    fun reviewBooking(bookingId: String, approve: Boolean) = act(
-        id = bookingId,
-        failure = "Не удалось обработать оплату участия.",
-        success = if (approve) "Оплата участия подтверждена." else "Заявка отклонена, место освобождено."
-    ) { paymentRepository.reviewBookingPayment(bookingId, approve) }
+    fun reviewBooking(bookingId: String, approve: Boolean) {
+        if (approve && _uiState.value.pendingBookings.none {
+                it.booking.id == bookingId && !it.booking.receiptUrl.isNullOrBlank()
+            }) {
+            rejectMissingReceipt()
+            return
+        }
+        act(
+            id = bookingId,
+            failure = "Не удалось обработать оплату участия.",
+            success = if (approve) "Оплата участия подтверждена." else "Заявка отклонена, место освобождено."
+        ) { paymentRepository.reviewBookingPayment(bookingId, approve) }
+    }
 
-    fun reviewRegistration(registration: TournamentRegistration, approve: Boolean) = act(
-        id = registration.id,
-        failure = "Не удалось обработать заявку команды.",
-        success = if (approve) "Команда принята в турнир." else "Заявка команды отклонена."
-    ) {
-        paymentRepository.reviewTournamentRegistration(registration.id, approve)
-        if (approve) startScheduleIfFull(registration.tournamentId)
+    fun reviewRegistration(registration: TournamentRegistration, approve: Boolean) {
+        if (approve && _uiState.value.pendingRegistrations.none {
+                it.registration.id == registration.id &&
+                    !it.registration.receiptUrl.isNullOrBlank()
+            }) {
+            rejectMissingReceipt()
+            return
+        }
+        act(
+            id = registration.id,
+            failure = "Не удалось обработать заявку команды.",
+            success = if (approve) "Команда принята в турнир." else "Заявка команды отклонена."
+        ) {
+            paymentRepository.reviewTournamentRegistration(registration.id, approve)
+            if (approve) startScheduleIfFull(registration.tournamentId)
+        }
+    }
+
+    private fun rejectMissingReceipt() {
+        _uiState.value = _uiState.value.copy(error = "Нельзя подтвердить оплату: к заявке не прикреплён чек.")
     }
 
     private suspend fun startScheduleIfFull(tournamentId: String) {

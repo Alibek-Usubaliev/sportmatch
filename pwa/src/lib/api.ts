@@ -15,14 +15,14 @@ async function loginEmail(nickname: string) {
   return `${digest}${LOGIN_EMAIL_DOMAIN}`
 }
 
-export async function getProfile(userId: string): Promise<Profile> {
+export async function getProfile(userId: string): Promise<Profile | null> {
   const { data, error } = await getSupabase()
     .from('profiles')
     .select('id,name,nickname,public_id,is_owner,age,phone,player_position,rating,matches_played,wins')
     .eq('id', userId)
-    .single()
+    .maybeSingle()
   if (error) throw error
-  return data as Profile
+  return data as Profile | null
 }
 
 export async function updateProfile(profile: Profile, input: ProfileUpdate): Promise<Profile> {
@@ -33,14 +33,18 @@ export async function updateProfile(profile: Profile, input: ProfileUpdate): Pro
   let authEmailChanged = false
 
   if (nicknameChanged) {
-    if (!currentNickname) throw new Error('У профиля не задан текущий никнейм для PIN-входа.')
-    const newEmail = await loginEmail(nextNickname)
-    const { error } = await supabase.auth.updateUser({
-      email: newEmail,
-      data: { name: input.name.trim(), nickname: nextNickname },
-    })
-    if (error) throw error
-    authEmailChanged = true
+    const { data: { user }, error: userError } = await supabase.auth.getUser()
+    if (userError) throw userError
+    if (user?.email?.toLowerCase().endsWith(LOGIN_EMAIL_DOMAIN)) {
+      if (!currentNickname) throw new Error('У профиля не задан текущий никнейм для PIN-входа.')
+      const newEmail = await loginEmail(nextNickname)
+      const { error } = await supabase.auth.updateUser({
+        email: newEmail,
+        data: { name: input.name.trim(), nickname: nextNickname },
+      })
+      if (error) throw error
+      authEmailChanged = true
+    }
   }
 
   const { data, error } = await supabase
@@ -73,6 +77,28 @@ export async function updateProfile(profile: Profile, input: ProfileUpdate): Pro
   return data as Profile
 }
 
+export async function completeProfileSetup(input: ProfileUpdate): Promise<Profile> {
+  const supabase = getSupabase()
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  if (userError) throw userError
+  if (!user) throw new Error('Войдите в аккаунт, чтобы завершить регистрацию.')
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .upsert({
+      id: user.id,
+      name: input.name.trim(),
+      nickname: input.nickname.trim(),
+      age: input.age,
+      phone: input.phone?.trim() || null,
+      player_position: input.player_position?.trim() || null,
+    }, { onConflict: 'id' })
+    .select('id,name,nickname,public_id,is_owner,age,phone,player_position,rating,matches_played,wins')
+    .single()
+  if (error) throw error
+  return data as Profile
+}
+
 export async function signInByNickname(nickname: string, pin: string): Promise<Profile> {
   const supabase = getSupabase()
   const { data, error } = await supabase.auth.signInWithPassword({
@@ -83,6 +109,10 @@ export async function signInByNickname(nickname: string, pin: string): Promise<P
   if (!data.user) throw new Error('Supabase не вернул пользователя после входа.')
 
   const profile = await getProfile(data.user.id)
+  if (!profile) {
+    await supabase.auth.signOut()
+    throw new Error('Профиль не найден. Обратитесь к владельцу приложения.')
+  }
   if (normalizeNickname(profile.nickname || '') !== normalizeNickname(nickname)) {
     await supabase.auth.signOut()
     throw new Error('Не удалось подтвердить профиль. Проверьте никнейм и PIN.')
@@ -102,7 +132,9 @@ export async function registerByNickname(name: string, nickname: string, pin: st
   if (!data.session || !data.user) {
     throw new Error('Регистрация не завершена. В Supabase Auth отключите подтверждение email для входа по PIN.')
   }
-  return getProfile(data.user.id)
+  const profile = await getProfile(data.user.id)
+  if (!profile) throw new Error('Профиль не был создан после регистрации.')
+  return profile
 }
 
 export async function signOut() {
