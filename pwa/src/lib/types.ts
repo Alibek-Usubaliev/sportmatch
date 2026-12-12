@@ -67,6 +67,20 @@ export type MatchFriend = {
   public_id: string
 }
 
+export type CreateGameInput = {
+  sport: Game['sport']
+  title: string
+  matchStartAt: string
+  registrationDeadline: string
+  venueName: string
+  venueAddress: string
+  venueCity: string
+  maxPlayers: number
+  pricePerSlot: number
+  totalCost: number
+  adminCardNumber: string
+}
+
 export type TournamentSlot = {
   number: number
   team_name?: string | null

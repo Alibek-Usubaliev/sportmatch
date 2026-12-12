@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import {
   createBooking,
+  createGame,
   fetchGames,
   fetchLeaderboard,
   fetchMyBookings,
@@ -135,6 +136,20 @@ function App() {
   const [sportFilter, setSportFilter] = useState<Game['sport'] | 'all'>('all')
   const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null)
   const [selectedGame, setSelectedGame] = useState<Game | null>(null)
+  const [isCreateGameOpen, setIsCreateGameOpen] = useState(false)
+  const [isCreatingGame, setIsCreatingGame] = useState(false)
+  const [createGameForm, setCreateGameForm] = useState({
+    sport: 'mini_football' as Game['sport'],
+    title: '',
+    matchStartAt: '',
+    registrationDeadline: '',
+    venueName: '',
+    venueAddress: '',
+    venueCity: '',
+    maxPlayers: '12',
+    pricePerSlot: '0',
+    adminCardNumber: '',
+  })
   const [pendingGameId, setPendingGameId] = useState<string | null>(() => {
     try { return window.sessionStorage.getItem('sportmatch.pendingGameId') } catch { return null }
   })
@@ -300,6 +315,92 @@ function App() {
     (slots === 1 || (guestName.trim() && (!guestIsShortId || friend) && !isLookingUpFriend)) &&
     (!needsReceipt || receipt) && !isBooking,
   )
+
+  function openCreateGame() {
+    if (!profile) {
+      setActiveTab('profile')
+      setNotice('Войдите или создайте профиль, чтобы создать игру.')
+      return
+    }
+    setError(null)
+    setIsCreateGameOpen(true)
+  }
+
+  async function submitCreateGame(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!profile) {
+      setIsCreateGameOpen(false)
+      setActiveTab('profile')
+      setError('Войдите в профиль, чтобы создать игру.')
+      return
+    }
+
+    const matchStart = new Date(createGameForm.matchStartAt)
+    const deadline = createGameForm.registrationDeadline
+      ? new Date(createGameForm.registrationDeadline)
+      : new Date(matchStart.getTime() - 30 * 60 * 1000)
+    const maxPlayers = Number(createGameForm.maxPlayers)
+    const pricePerSlot = Number(createGameForm.pricePerSlot)
+
+    if (!createGameForm.title.trim()) {
+      setError('Введите название игры.')
+      return
+    }
+    if (Number.isNaN(matchStart.getTime()) || matchStart.getTime() <= Date.now()) {
+      setError('Укажите дату и время начала в будущем.')
+      return
+    }
+    if (Number.isNaN(deadline.getTime()) || deadline.getTime() >= matchStart.getTime() || deadline.getTime() > matchStart.getTime() - 15 * 60 * 1000) {
+      setError('Дедлайн регистрации должен быть минимум за 15 минут до начала игры.')
+      return
+    }
+    if (!Number.isInteger(maxPlayers) || maxPlayers < 2) {
+      setError('Число мест должно быть целым числом не меньше 2.')
+      return
+    }
+    if (!Number.isFinite(pricePerSlot) || pricePerSlot < 0) {
+      setError('Стоимость участия не может быть отрицательной.')
+      return
+    }
+
+    setIsCreatingGame(true)
+    setError(null)
+    try {
+      await createGame({
+        sport: createGameForm.sport,
+        title: createGameForm.title,
+        matchStartAt: matchStart.toISOString(),
+        registrationDeadline: deadline.toISOString(),
+        venueName: createGameForm.venueName,
+        venueAddress: createGameForm.venueAddress,
+        venueCity: createGameForm.venueCity,
+        maxPlayers,
+        pricePerSlot,
+        totalCost: pricePerSlot * maxPlayers,
+        adminCardNumber: createGameForm.adminCardNumber,
+      }, profile)
+      setIsCreateGameOpen(false)
+      setCreateGameForm({
+        sport: 'mini_football',
+        title: '',
+        matchStartAt: '',
+        registrationDeadline: '',
+        venueName: '',
+        venueAddress: '',
+        venueCity: '',
+        maxPlayers: '12',
+        pricePerSlot: '0',
+        adminCardNumber: '',
+      })
+      setNotice('Игра создана.')
+      setRefreshKey((value) => value + 1)
+      setActiveTab('games')
+    } catch (createError) {
+      setError(errorMessage(createError))
+    } finally {
+      setIsCreatingGame(false)
+    }
+  }
 
   function openBooking(game: Game) {
     setError(null)
@@ -523,9 +624,14 @@ function App() {
             <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">SportMatch / открытые матчи</p>
             <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Игры рядом</h1>
           </div>
-          <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:border-emerald-400">
-            Обновить
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <button type="button" onClick={openCreateGame} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white hover:bg-emerald-700">
+              + Создать игру
+            </button>
+            <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:border-emerald-400">
+              Обновить
+            </button>
+          </div>
         </div>
 
         <label className="flex h-12 items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 shadow-sm">
@@ -794,6 +900,35 @@ function App() {
       </nav>
 
       {selectedPlayer && <PlayerDetailsDialog player={selectedPlayer} ratings={playerRatings} isLoading={isLoadingPlayerRatings} error={playerRatingsError} onClose={closePlayerDetails} onCopyId={copyPlayerId} />}
+
+      {isCreateGameOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsCreateGameOpen(false) }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="create-game-title" className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-xl bg-white p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6">
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Новая игра</p><h2 id="create-game-title" className="mt-1 text-2xl font-extrabold text-slate-950">Создать игру</h2></div>
+              <button type="button" onClick={() => setIsCreateGameOpen(false)} aria-label="Закрыть" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button>
+            </div>
+
+            <form onSubmit={submitCreateGame} className="space-y-4">
+              <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">Вид спорта</span><select value={createGameForm.sport} onChange={(event) => setCreateGameForm((form) => ({ ...form, sport: event.target.value as Game['sport'] }))} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950"><option value="mini_football">Мини-футбол</option><option value="basketball">Баскетбол</option><option value="volleyball">Волейбол</option></select></label>
+              <Field label="Название" value={createGameForm.title} onChange={(value) => setCreateGameForm((form) => ({ ...form, title: value }))} maxLength={100} required />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Дата и время начала" value={createGameForm.matchStartAt} onChange={(value) => setCreateGameForm((form) => ({ ...form, matchStartAt: value }))} type="datetime-local" required />
+                <Field label="Дедлайн записи" value={createGameForm.registrationDeadline} onChange={(value) => setCreateGameForm((form) => ({ ...form, registrationDeadline: value }))} type="datetime-local" />
+              </div>
+              <Field label="Площадка" value={createGameForm.venueName} onChange={(value) => setCreateGameForm((form) => ({ ...form, venueName: value }))} maxLength={100} />
+              <Field label="Адрес" value={createGameForm.venueAddress} onChange={(value) => setCreateGameForm((form) => ({ ...form, venueAddress: value }))} maxLength={160} />
+              <Field label="Город" value={createGameForm.venueCity} onChange={(value) => setCreateGameForm((form) => ({ ...form, venueCity: value }))} maxLength={80} />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Число мест" value={createGameForm.maxPlayers} onChange={(value) => setCreateGameForm((form) => ({ ...form, maxPlayers: value }))} type="number" min={2} required />
+                <Field label="Стоимость за место" value={createGameForm.pricePerSlot} onChange={(value) => setCreateGameForm((form) => ({ ...form, pricePerSlot: value }))} type="number" min={0} />
+              </div>
+              <Field label="Реквизиты организатора" value={createGameForm.adminCardNumber} onChange={(value) => setCreateGameForm((form) => ({ ...form, adminCardNumber: value }))} maxLength={128} />
+              <button type="submit" disabled={isCreatingGame} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">{isCreatingGame ? 'Создаём…' : 'Создать игру'}</button>
+            </form>
+          </section>
+        </div>
+      )}
 
       {selectedGame && (
         <BookingSheet

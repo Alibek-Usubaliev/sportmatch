@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js'
 import { getSupabase } from './supabase'
-import type { Booking, Game, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, ProfileUpdate, Tournament, TournamentRegistration } from './types'
+import type { Booking, CreateGameInput, Game, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, ProfileUpdate, Tournament, TournamentRegistration } from './types'
 
 const LOGIN_EMAIL_DOMAIN = '@login.sportmatch.invalid'
 
@@ -131,6 +131,41 @@ export async function fetchGames(): Promise<Game[]> {
     ...game,
     participants: (participantRows || []).filter((participant) => participant.game_id === game.id),
   })) as Game[]
+}
+
+export async function createGame(input: CreateGameInput, profile: Profile): Promise<Game> {
+  const supabase = getSupabase()
+  const user = await supabase.auth.getUser()
+  if (user.error) throw user.error
+  if (!user.data.user) throw new Error('Войдите в профиль, чтобы создать игру.')
+
+  const location = [input.venueName, input.venueAddress, input.venueCity].filter(Boolean).join(', ') || 'Площадка уточняется'
+  const { data, error } = await supabase
+    .from('games')
+    .insert({
+      admin_id: user.data.user.id,
+      admin_name: profile.name?.trim() || profile.nickname || 'Организатор',
+      sport: input.sport,
+      title: input.title.trim(),
+      location,
+      venue_name: input.venueName.trim() || null,
+      venue_address: input.venueAddress.trim() || null,
+      venue_city: input.venueCity.trim() || null,
+      match_start_at: input.matchStartAt,
+      registration_deadline: input.registrationDeadline,
+      max_players: input.maxPlayers,
+      total_cost: input.totalCost,
+      price_per_slot: input.pricePerSlot,
+      admin_card_number: input.adminCardNumber.trim(),
+      is_random_teams: true,
+      currency: 'сом',
+      status: 'open',
+    })
+    .select('*')
+    .single()
+
+  if (error) throw error
+  return { ...data, participants: [] } as Game
 }
 
 export async function fetchTournaments(): Promise<Tournament[]> {
