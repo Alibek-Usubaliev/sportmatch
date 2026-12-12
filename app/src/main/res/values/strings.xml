@@ -1,0 +1,95 @@
+<resources>
+    <string name="app_name">SportMatch</string>
+
+    <!-- Auth -->
+    <string name="sign_in_with_google">Войти через Google</string>
+    <string name="sign_in_with_email">Войти по email</string>
+    <string name="email">Email</string>
+    <string name="password">Пароль</string>
+    <string name="sign_in">Войти</string>
+    <string name="sign_up">Регистрация</string>
+    <string name="forgot_password">Забыли пароль?</string>
+    <string name="no_account">Нет аккаунта?</string>
+    <string name="have_account">Уже есть аккаунт?</string>
+
+    <!-- Profile -->
+    <string name="profile">Профиль</string>
+    <string name="name">Имя</string>
+    <string name="age">Возраст</string>
+    <string name="rating">Рейтинг</string>
+    <string name="save_profile">Сохранить профиль</string>
+    <string name="profile_first_name_hint">Введите ваше имя</string>
+    <string name="profile_age_hint">Введите возраст</string>
+    <string name="logout">Выйти</string>
+    <string name="profile_user_id">ID: %1$s</string>
+    <string name="copy_user_id">Копировать</string>
+    <string name="user_id_copied">ID скопирован</string>
+
+    <!-- Games -->
+    <string name="games">Игры</string>
+    <string name="create_game">Создать игру</string>
+    <string name="my_games">Мои игры</string>
+    <string name="available_games">Доступные игры</string>
+    <string name="search_games">Поиск по названию, виду спорта или локации…</string>
+    <string name="filter_sport">Все виды спорта</string>
+    <string name="sport_mini_football">Мини-футбол</string>
+    <string name="sport_basketball">Баскетбол</string>
+    <string name="sport_volleyball">Волейбол</string>
+    <string name="no_games_found">Игры не найдены</string>
+    <string name="create_your_first_game">Создайте свою первую игру</string>
+
+    <!-- Create Game -->
+    <string name="create_new_game">Создать новую игру</string>
+    <string name="game_title">Название группы / матча</string>
+    <string name="game_title_hint">Например: Пятничный замес в зале Динамо</string>
+    <string name="game_date_time">Дата и время</string>
+    <string name="game_location">Место проведения</string>
+    <string name="game_location_hint">Спорткомплекс «Олимп»</string>
+    <string name="game_max_players">Всего мест (игроков)</string>
+    <string name="game_total_cost">Общая стоимость аренды (сом)</string>
+    <string name="price_per_player">Стоимость с 1 игрока:</string>
+    <string name="admin_card">Номер карты админа для оплаты</string>
+    <string name="admin_card_hint">4169 5800 0000 0000</string>
+    <string name="publish_game">Опубликовать игру</string>
+    <string name="registration_deadline">Время закрытия регистрации</string>
+    <string name="deadline_error">Дедлайн должен быть не позже чем за 15 минут до начала игры</string>
+
+    <!-- Booking -->
+    <string name="book_now">Записаться на матч</string>
+    <string name="book_only_me">Только я (1 место)</string>
+    <string name="book_with_friend">Я + Друг (2 места)</string>
+    <string name="friend_name">Имя друга</string>
+    <string name="friend_name_hint">Имя вашего друга</string>
+    <string name="total_to_pay">Итого к оплате:</string>
+    <string name="admin_card_number">Карта организатора:</string>
+    <string name="copy_card">Скопировать карту</string>
+    <string name="copied">Скопировано!</string>
+    <string name="confirm_payment">Я оплатил, записаться</string>
+    <string name="cancel">Отмена</string>
+    <string name="payment_info">Переведите сумму на карту организатора через приложение банка, затем нажмите подтверждение.</string>
+    <string name="booking_confirmed">Оплата подтверждена! Вы записаны на матч.</string>
+    <string name="no_free_spots">Мест нет</string>
+    <string name="registration_closed">Регистрация закрыта</string>
+
+    <!-- My Games -->
+    <string name="my_bookings">Мои записи</string>
+    <string name="my_created_games">Созданные игры</string>
+    <string name="no_bookings">Вы пока не записаны ни на один матч.</string>
+    <string name="no_created_games">Вы еще не создали ни одной группы для игр.</string>
+    <string name="cancel_booking">Отменить запись</string>
+    <string name="delete_game">Удалить игру</string>
+    <string name="participants">Участники</string>
+    <string name="registered">Записано игроков</string>
+
+    <!-- Teams -->
+    <string name="randomize_teams">Сформировать команды</string>
+    <string name="team">Команда</string>
+    <string name="teams_generated">Команды сформированы!</string>
+
+    <!-- Common -->
+    <string name="ok">ОК</string>
+    <string name="confirm_delete">Удалить эту игру?</string>
+    <string name="game_deleted">Игра удалена</string>
+    <string name="game_created">Игра успешно создана!</string>
+    <string name="profile_updated">Профиль обновлен</string>
+</resources>
