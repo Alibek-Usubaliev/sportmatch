@@ -22,6 +22,7 @@ import {
   createGame,
   completeProfileSetup,
   fetchGameRatings,
+  fetchGameWinners,
   fetchGameCreationSettings,
   fetchGames,
   fetchLeaderboard,
@@ -34,6 +35,8 @@ import {
   lookupFriend,
   registerByNickname,
   rateMatchParticipant,
+  reviewBookingPayment,
+  setGameWinners,
   signInByNickname,
   signOut,
   updateProfile,
@@ -55,6 +58,7 @@ type GameEditForm = {
   venueCity: string
   maxPlayers: string
   pricePerSlot: string
+  currency: string
   adminCardNumber: string
 }
 
@@ -172,6 +176,9 @@ function App() {
   const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null)
   const [selectedGame, setSelectedGame] = useState<Game | null>(null)
   const [gameRatings, setGameRatings] = useState<GameRating[]>([])
+  const [, setGameWinnersState] = useState<string[]>([])
+  const [selectedGameWinners, setSelectedGameWinners] = useState<Set<string>>(new Set())
+  const [isSavingGameWinners, setIsSavingGameWinners] = useState(false)
   const [isLoadingGameRatings, setIsLoadingGameRatings] = useState(false)
   const [gameRatingsError, setGameRatingsError] = useState<string | null>(null)
   const [gameActionError, setGameActionError] = useState<string | null>(null)
@@ -189,7 +196,7 @@ function App() {
   const [editGameError, setEditGameError] = useState<string | null>(null)
   const [editGameForm, setEditGameForm] = useState<GameEditForm>({
     title: '', matchStartAt: '', registrationDeadline: '', venueName: '', venueAddress: '', venueCity: '',
-    maxPlayers: '', pricePerSlot: '', adminCardNumber: '',
+    maxPlayers: '', pricePerSlot: '', currency: 'сом', adminCardNumber: '',
   })
   const [createGameForm, setCreateGameForm] = useState({
     sport: 'mini_football' as Game['sport'],
@@ -201,6 +208,7 @@ function App() {
     venueCity: '',
     maxPlayers: '12',
     pricePerSlot: '0',
+    currency: 'сом',
     adminCardNumber: '',
   })
   const [pendingGameId, setPendingGameId] = useState<string | null>(() => {
@@ -350,6 +358,15 @@ function App() {
       .then((rows) => { if (requestId === gameRatingsRequest.current) setGameRatings(rows) })
       .catch((ratingError) => { if (requestId === gameRatingsRequest.current) setGameRatingsError(errorMessage(ratingError)) })
       .finally(() => { if (requestId === gameRatingsRequest.current) setIsLoadingGameRatings(false) })
+    void fetchGameWinners(selectedGame.id)
+      .then((winners) => {
+        setGameWinnersState(winners)
+        setSelectedGameWinners(new Set(winners))
+      })
+      .catch(() => {
+        setGameWinnersState([])
+        setSelectedGameWinners(new Set())
+      })
   }, [selectedGame?.id, selectedGame?.status])
 
   useEffect(() => {
@@ -493,6 +510,7 @@ function App() {
         maxPlayers,
         pricePerSlot,
         totalCost: pricePerSlot * maxPlayers,
+        currency: createGameForm.currency,
         adminCardNumber: createGameForm.adminCardNumber,
       }, profile, creationReceipt)
       setIsCreateGameOpen(false)
@@ -507,6 +525,7 @@ function App() {
         venueCity: '',
         maxPlayers: '12',
         pricePerSlot: '0',
+        currency: 'сом',
         adminCardNumber: '',
       })
       setNotice('Игра создана.')
@@ -530,6 +549,7 @@ function App() {
       venueCity: game.venue_city || '',
       maxPlayers: String(game.max_players),
       pricePerSlot: String(game.price_per_slot),
+      currency: game.currency || 'сом',
       adminCardNumber: game.admin_card_number || '',
     })
     setEditGameError(null)
@@ -578,6 +598,7 @@ function App() {
         maxPlayers,
         pricePerSlot,
         totalCost: maxPlayers * pricePerSlot,
+        currency: editGameForm.currency,
         adminCardNumber: editGameForm.adminCardNumber,
       })
       const gameWithParticipants = { ...updatedGame, participants: selectedGame.participants }
@@ -702,6 +723,35 @@ function App() {
       setGameActionError(errorMessage(statusError))
     } finally {
       setIsUpdatingGameStatus(false)
+    }
+  }
+
+  async function reviewBooking(bookingId: string, approve: boolean) {
+    setGameActionError(null)
+    try {
+      await reviewBookingPayment(bookingId, approve)
+      setNotice(approve ? 'Заявка подтверждена.' : 'Заявка отклонена.')
+      setRefreshKey((value) => value + 1)
+    } catch (reviewError) {
+      setGameActionError(errorMessage(reviewError))
+    }
+  }
+
+  async function saveGameWinners() {
+    if (!selectedGame) return
+    setIsSavingGameWinners(true)
+    setGameActionError(null)
+    try {
+      await setGameWinners(selectedGame.id, [...selectedGameWinners])
+      const winners = await fetchGameWinners(selectedGame.id)
+      setGameWinnersState(winners)
+      setSelectedGameWinners(new Set(winners))
+      setNotice('Победители игры сохранены.')
+      setRefreshKey((value) => value + 1)
+    } catch (winnersError) {
+      setGameActionError(errorMessage(winnersError))
+    } finally {
+      setIsSavingGameWinners(false)
     }
   }
 
@@ -1261,9 +1311,10 @@ function App() {
               <Field label="Адрес" value={createGameForm.venueAddress} onChange={(value) => { setCreateGameForm((form) => ({ ...form, venueAddress: value })); setCreateGameError(null) }} maxLength={160} required />
               <Field label="Город" value={createGameForm.venueCity} onChange={(value) => { setCreateGameForm((form) => ({ ...form, venueCity: value })); setCreateGameError(null) }} maxLength={80} required />
               {createRequiredMissing && <p role="alert" className="text-sm font-semibold text-rose-700">Заполните название, площадку, адрес и город игры.</p>}
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <Field label="Число мест" value={createGameForm.maxPlayers} onChange={(value) => setCreateGameForm((form) => ({ ...form, maxPlayers: value }))} type="number" min={2} required />
                 <Field label="Стоимость за место" value={createGameForm.pricePerSlot} onChange={(value) => setCreateGameForm((form) => ({ ...form, pricePerSlot: value }))} type="number" min={0} />
+                <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">Валюта</span><select value={createGameForm.currency} onChange={(event) => setCreateGameForm((form) => ({ ...form, currency: event.target.value }))} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950"><option value="сом">сом</option><option value="₽">₽</option><option value="USD">USD</option><option value="EUR">EUR</option></select></label>
               </div>
               <Field label="Реквизиты организатора" value={createGameForm.adminCardNumber} onChange={(value) => setCreateGameForm((form) => ({ ...form, adminCardNumber: value }))} maxLength={128} />
               {creationFeeRequired && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
@@ -1299,11 +1350,13 @@ function App() {
           canRateGame={canRateSelectedGame}
           currentRaterNickname={currentProfileHandle || ''}
           gameRatings={gameRatings}
+          selectedGameWinners={selectedGameWinners}
           isLoadingGameRatings={isLoadingGameRatings}
           gameRatingsError={gameRatingsError}
           gameActionError={gameActionError}
           isUpdatingGameStatus={isUpdatingGameStatus}
           savingRatingNickname={savingRatingNickname}
+          isSavingGameWinners={isSavingGameWinners}
           ratingScores={ratingScores}
           isEditingGame={isEditingGame}
           editForm={editGameForm}
@@ -1318,6 +1371,14 @@ function App() {
           onFinishMatch={() => void changeGameStatus('completed')}
           onRatingScoreChange={(nickname, score) => setRatingScores((scores) => ({ ...scores, [nickname]: score }))}
           onRateParticipant={(nickname, score) => void submitGameRating(nickname, score)}
+          onReviewBooking={(bookingId, approve) => void reviewBooking(bookingId, approve)}
+          onToggleGameWinner={(nickname) => setSelectedGameWinners((winners) => {
+            const next = new Set(winners)
+            if (next.has(nickname)) next.delete(nickname)
+            else next.add(nickname)
+            return next
+          })}
+          onSaveGameWinners={() => void saveGameWinners()}
           onSlotsChange={setSlots}
           onGuestChange={setGuestName}
           onReceiptChange={setReceipt}
@@ -1488,7 +1549,7 @@ function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament
   )
 }
 
-function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isAlreadyBooked, isBooking, canRateGame, currentRaterNickname, gameRatings, isLoadingGameRatings, gameRatingsError, gameActionError, isUpdatingGameStatus, savingRatingNickname, ratingScores, isEditingGame, editForm, editError, isSavingGame, onClose, onStartMatch, onFinishMatch, onRatingScoreChange, onRateParticipant, onStartEdit, onCancelEdit, onEditFormChange, onSubmitEdit, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
+function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isAlreadyBooked, isBooking, canRateGame, currentRaterNickname, gameRatings, selectedGameWinners, isLoadingGameRatings, gameRatingsError, gameActionError, isUpdatingGameStatus, savingRatingNickname, isSavingGameWinners, ratingScores, isEditingGame, editForm, editError, isSavingGame, onClose, onStartMatch, onFinishMatch, onRatingScoreChange, onRateParticipant, onReviewBooking, onToggleGameWinner, onSaveGameWinners, onStartEdit, onCancelEdit, onEditFormChange, onSubmitEdit, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
   game: Game
   slots: 1 | 2
   guestName: string
@@ -1506,11 +1567,13 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
   canRateGame: boolean
   currentRaterNickname: string
   gameRatings: GameRating[]
+  selectedGameWinners: Set<string>
   isLoadingGameRatings: boolean
   gameRatingsError: string | null
   gameActionError: string | null
   isUpdatingGameStatus: boolean
   savingRatingNickname: string | null
+  isSavingGameWinners: boolean
   ratingScores: Record<string, number>
   isEditingGame: boolean
   editForm: GameEditForm
@@ -1521,6 +1584,9 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
   onFinishMatch: () => void
   onRatingScoreChange: (nickname: string, score: number) => void
   onRateParticipant: (nickname: string, score: number) => void
+  onReviewBooking: (bookingId: string, approve: boolean) => void
+  onToggleGameWinner: (nickname: string) => void
+  onSaveGameWinners: () => void
   onStartEdit: () => void
   onCancelEdit: () => void
   onEditFormChange: (key: keyof GameEditForm, value: string) => void
@@ -1555,9 +1621,10 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
           <Field label="Площадка" value={editForm.venueName} onChange={(value) => onEditFormChange('venueName', value)} maxLength={100} required />
           <Field label="Адрес" value={editForm.venueAddress} onChange={(value) => onEditFormChange('venueAddress', value)} maxLength={160} required />
           <Field label="Город" value={editForm.venueCity} onChange={(value) => onEditFormChange('venueCity', value)} maxLength={80} required />
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Число мест" value={editForm.maxPlayers} onChange={(value) => onEditFormChange('maxPlayers', value)} type="number" min={2} required />
             <Field label="Стоимость за место" value={editForm.pricePerSlot} onChange={(value) => onEditFormChange('pricePerSlot', value)} type="number" min={0} required />
+            <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">Валюта</span><select value={editForm.currency} onChange={(event) => onEditFormChange('currency', event.target.value)} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950"><option value="сом">сом</option><option value="₽">₽</option><option value="USD">USD</option><option value="EUR">EUR</option></select></label>
           </div>
           <Field label="Реквизиты организатора" value={editForm.adminCardNumber} onChange={(value) => onEditFormChange('adminCardNumber', value)} maxLength={128} />
           {editRequiredMissing && <p role="alert" className="text-sm font-semibold text-rose-700">Заполните название, площадку, адрес и город игры.</p>}
@@ -1568,7 +1635,7 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
           </div>
         </form> : <form onSubmit={onSubmit} className="space-y-5">
           {isOwnGame && <button type="button" onClick={onStartEdit} className="h-11 w-full rounded-lg border border-emerald-700 bg-emerald-50 px-4 font-bold text-emerald-900 hover:bg-emerald-100">Редактировать игру</button>}
-          {game.participants.length > 0 && <section className="rounded-lg bg-slate-50 p-3"><h3 className="mb-2 text-sm font-extrabold text-slate-800">Участники игры</h3><div className="space-y-2">{game.participants.map((participant, index) => <div key={`${participant.nickname || participant.participant_name}-${index}`} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-slate-700">{participant.participant_name}{participant.nickname ? ` · @${participant.nickname}` : ''}</span><span className={`shrink-0 text-xs font-semibold ${participant.status === 'confirmed' ? 'text-emerald-700' : participant.status === 'pending' ? 'text-amber-700' : 'text-slate-500'}`}>{participant.status === 'confirmed' ? 'Подтверждена' : participant.status === 'pending' ? 'Ожидает подтверждения' : 'Отклонена'}</span></div>)}</div></section>}
+          {game.participants.length > 0 && <section className="rounded-lg bg-slate-50 p-3"><h3 className="mb-2 text-sm font-extrabold text-slate-800">Участники игры</h3><div className="space-y-2">{game.participants.map((participant, index) => <div key={`${participant.booking_id || participant.nickname || participant.participant_name}-${index}`} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-slate-700">{participant.participant_name}{participant.nickname ? ` · @${participant.nickname}` : ''}</span><div className="flex shrink-0 items-center gap-2"><span className={`text-xs font-semibold ${participant.status === 'confirmed' ? 'text-emerald-700' : 'text-amber-700'}`}>{participant.status === 'confirmed' ? 'Подтверждена' : 'Ожидает подтверждения'}</span>{isOwnGame && participant.status === 'pending' && participant.booking_id && <><button type="button" onClick={() => onReviewBooking(participant.booking_id!, true)} className="h-8 rounded-md bg-emerald-700 px-2 text-xs font-bold text-white">Подтвердить</button><button type="button" onClick={() => onReviewBooking(participant.booking_id!, false)} className="h-8 rounded-md border border-rose-300 px-2 text-xs font-bold text-rose-700">Отклонить</button></>}</div></div>)}</div></section>}
           {canRateGame && (game.status === 'in_progress' || game.status === 'completed') && <section className="space-y-3 rounded-lg border border-slate-200 p-3">
             <h3 className="text-sm font-extrabold text-slate-900">Оценки игроков</h3>
             {gameRatingsError && <p role="alert" className="text-sm font-semibold text-rose-700">{gameRatingsError}</p>}
@@ -1586,6 +1653,20 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
                 </>}
               </div>
             }) : <p className="text-sm text-slate-500">Нет подтверждённых игроков для оценки.</p>}
+          </section>}
+          {isOwnGame && game.status === 'completed' && <section className="space-y-3 rounded-lg border border-slate-200 p-3">
+            <h3 className="text-sm font-extrabold text-slate-900">Победители игры</h3>
+            {game.participants.filter((participant) => participant.status === 'confirmed' && participant.nickname).length ? game.participants
+              .filter((participant) => participant.status === 'confirmed' && participant.nickname)
+              .filter((participant, index, items) => items.findIndex((item) => item.nickname === participant.nickname) === index)
+              .map((participant) => {
+                const nickname = participant.nickname!
+                return <label key={nickname} className="flex items-center gap-2 rounded-md bg-slate-50 p-3 text-sm font-bold text-slate-800">
+                  <input type="checkbox" checked={selectedGameWinners.has(nickname)} onChange={() => onToggleGameWinner(nickname)} disabled={isSavingGameWinners} className="size-4 accent-emerald-700" />
+                  {participant.participant_name} · @{nickname}
+                </label>
+              }) : <p className="text-sm text-slate-500">Нет подтверждённых участников для выбора победителей.</p>}
+            <button type="button" onClick={onSaveGameWinners} disabled={isSavingGameWinners} className="h-10 w-full rounded-lg bg-slate-900 px-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{isSavingGameWinners ? 'Сохраняем победителей…' : 'Сохранить победителей'}</button>
           </section>}
           <fieldset><legend className="mb-2 text-sm font-extrabold text-slate-800">Формат участия</legend><div className="grid grid-cols-2 gap-2">
             <SlotChoice selected={slots === 1} title="Только я" detail={formatMoney(game.price_per_slot, game.currency)} onClick={() => onSlotsChange(1)} />

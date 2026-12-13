@@ -16,6 +16,7 @@ import io.github.jan.supabase.gotrue.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
+import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.channel
@@ -307,7 +308,7 @@ class GameRepositoryImpl : GameRepository {
         )
         val receiptUrl = receipt?.let { ReceiptStorage.upload(user.id, it.bytes, it.contentType) }
 
-        val booking = supabase.postgrest.rpc(
+        supabase.postgrest.rpc(
             "create_match_booking",
             buildJsonObject {
                 put("p_game_id", gameId)
@@ -316,7 +317,17 @@ class GameRepositoryImpl : GameRepository {
                 put("p_friend_user_id", friendUserId)
                 put("p_receipt_url", receiptUrl)
             }
-        ).decodeSingle<Booking>()
+        )
+
+        val booking = supabase.from("bookings").select {
+            filter {
+                eq("game_id", gameId)
+                eq("user_id", user.id)
+            }
+            order("created_at", Order.DESCENDING)
+            limit(1)
+        }.decodeList<Booking>().firstOrNull()
+            ?: error("Бронирование создано, но сохранённую заявку не удалось загрузить")
         emit(booking)
     }
 

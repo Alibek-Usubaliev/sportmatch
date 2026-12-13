@@ -47,10 +47,13 @@ export type Game = {
 }
 
 export type GameParticipant = {
+  booking_id: string | null
+  user_id: string | null
   game_id: string
   participant_name: string
   nickname: string | null
   status: Booking['payment_status']
+  receipt_url: string | null
 }
 
 export type ProfileUpdate = {
@@ -78,6 +81,7 @@ export type CreateGameInput = {
   maxPlayers: number
   pricePerSlot: number
   totalCost: number
+  currency: string
   adminCardNumber: string
 }
 

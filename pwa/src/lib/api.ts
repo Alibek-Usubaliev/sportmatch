@@ -155,7 +155,7 @@ export async function fetchGames(): Promise<Game[]> {
 
   const { data: participantRows, error: participantError } = await supabase
     .from('game_participants')
-    .select('game_id,participant_name,nickname,status')
+    .select('booking_id,user_id,game_id,participant_name,nickname,status,receipt_url')
     .in('game_id', gameRows.map((game) => game.id))
   if (participantError) throw participantError
 
@@ -178,7 +178,7 @@ export async function fetchMyCreatedGames(userId: string): Promise<Game[]> {
 
   const { data: participantRows, error: participantError } = await supabase
     .from('game_participants')
-    .select('game_id,participant_name,nickname,status')
+    .select('booking_id,user_id,game_id,participant_name,nickname,status,receipt_url')
     .in('game_id', gameRows.map((game) => game.id))
   if (participantError) throw participantError
   return gameRows.map((game) => ({
@@ -266,7 +266,7 @@ export async function createGame(
         admin_card_number: input.adminCardNumber.trim(),
         creator_fee_receipt_url: receiptPath,
         is_random_teams: true,
-        currency: 'сом',
+        currency: input.currency.trim() || 'сом',
         status: 'open',
       })
       .select('*')
@@ -333,6 +333,7 @@ export async function updateGame(gameId: string, input: UpdateGameInput): Promis
       max_players: input.maxPlayers,
       total_cost: input.totalCost,
       price_per_slot: input.pricePerSlot,
+      currency: input.currency.trim() || 'сом',
       admin_card_number: input.adminCardNumber.trim(),
     })
     .eq('id', gameId)
@@ -409,7 +410,7 @@ export async function fetchMyBookings(userId: string): Promise<MyBooking[]> {
 
   const { data: participantRows, error: participantError } = await supabase
     .from('game_participants')
-    .select('game_id,participant_name,nickname,status')
+    .select('booking_id,user_id,game_id,participant_name,nickname,status,receipt_url')
     .in('game_id', gameIds)
   if (participantError) throw participantError
   return bookings.map((booking) => ({
@@ -470,7 +471,7 @@ export async function createBooking(input: {
   friendUserId: string | null
   receiptUrl: string | null
 }): Promise<Booking> {
-  const { data, error } = await getSupabase().rpc('create_match_booking', {
+  const { error } = await getSupabase().rpc('create_match_booking', {
     p_game_id: input.gameId,
     p_slots: input.slots,
     p_guest_name: input.guestName,
@@ -478,7 +479,39 @@ export async function createBooking(input: {
     p_receipt_url: input.receiptUrl,
   })
   if (error) throw error
-  return data as Booking
+  const bookingRows = await getSupabase()
+    .from('bookings')
+    .select('*')
+    .eq('game_id', input.gameId)
+    .eq('user_id', (await getSupabase().auth.getUser()).data.user?.id || '')
+    .order('created_at', { ascending: false })
+    .limit(1)
+  if (bookingRows.error) throw bookingRows.error
+  const booking = (bookingRows.data || []).flat()[0]
+  if (!booking) throw new Error('Бронирование создано, но не удалось загрузить сохранённую заявку.')
+  return booking as unknown as Booking
+}
+
+export async function reviewBookingPayment(bookingId: string, approve: boolean): Promise<void> {
+  const { error } = await getSupabase().rpc('review_booking_payment', {
+    p_booking_id: bookingId,
+    p_approve: approve,
+  })
+  if (error) throw error
+}
+
+export async function fetchGameWinners(gameId: string): Promise<string[]> {
+  const { data, error } = await getSupabase().rpc('get_game_winners', { p_game_id: gameId })
+  if (error) throw error
+  return ((data || []) as Array<{ nickname: string }>).map((row) => row.nickname)
+}
+
+export async function setGameWinners(gameId: string, winnerNicknames: string[]): Promise<void> {
+  const { error } = await getSupabase().rpc('set_game_winners_by_nickname', {
+    p_game_id: gameId,
+    p_winner_nicknames: winnerNicknames,
+  })
+  if (error) throw error
 }
 
 export function currentSession(session: Session | null) {
