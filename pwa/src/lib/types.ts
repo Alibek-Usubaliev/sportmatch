@@ -148,6 +148,15 @@ export type PlayerRating = {
   created_at: string | null
 }
 
+export type GameRating = {
+  id: string
+  game_id: string
+  rater_nickname: string | null
+  rated_nickname: string | null
+  score: number
+  created_at: string | null
+}
+
 export type MyBooking = Pick<Booking, 'id' | 'game_id' | 'slots_count' | 'payment_status' | 'amount' | 'currency'> & {
   games: Game | null
 }

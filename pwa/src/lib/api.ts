@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js'
 import { getSupabase } from './supabase'
-import type { Booking, CreateGameInput, Game, GameCreationSettings, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, ProfileUpdate, Tournament, TournamentRegistration, UpdateGameInput } from './types'
+import type { Booking, CreateGameInput, Game, GameCreationSettings, GameRating, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, ProfileUpdate, Tournament, TournamentRegistration, UpdateGameInput } from './types'
 
 const LOGIN_EMAIL_DOMAIN = '@login.sportmatch.invalid'
 
@@ -147,7 +147,7 @@ export async function fetchGames(): Promise<Game[]> {
   const { data, error } = await supabase
     .from('games')
     .select('*')
-    .eq('status', 'open')
+    .in('status', ['open', 'in_progress'])
     .order('match_start_at', { ascending: true })
   if (error) throw error
   const gameRows = data || []
@@ -159,6 +159,28 @@ export async function fetchGames(): Promise<Game[]> {
     .in('game_id', gameRows.map((game) => game.id))
   if (participantError) throw participantError
 
+  return gameRows.map((game) => ({
+    ...game,
+    participants: (participantRows || []).filter((participant) => participant.game_id === game.id),
+  })) as Game[]
+}
+
+export async function fetchMyCreatedGames(userId: string): Promise<Game[]> {
+  const supabase = getSupabase()
+  const { data, error } = await supabase
+    .from('games')
+    .select('*')
+    .eq('admin_id', userId)
+    .order('match_start_at', { ascending: false })
+  if (error) throw error
+  const gameRows = data || []
+  if (!gameRows.length) return []
+
+  const { data: participantRows, error: participantError } = await supabase
+    .from('game_participants')
+    .select('game_id,participant_name,nickname,status')
+    .in('game_id', gameRows.map((game) => game.id))
+  if (participantError) throw participantError
   return gameRows.map((game) => ({
     ...game,
     participants: (participantRows || []).filter((participant) => participant.game_id === game.id),
@@ -321,6 +343,40 @@ export async function updateGame(gameId: string, input: UpdateGameInput): Promis
   return { ...data, participants: [] } as Game
 }
 
+export async function updateGameStatus(gameId: string, status: 'in_progress' | 'completed'): Promise<void> {
+  const supabase = getSupabase()
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  if (userError) throw userError
+  if (!user) throw new Error('Войдите в профиль, чтобы управлять игрой.')
+  const { data, error } = await supabase
+    .from('games')
+    .update({ status })
+    .eq('id', gameId)
+    .eq('admin_id', user.id)
+    .select('id')
+    .maybeSingle()
+  if (error) throw error
+  if (!data) throw new Error('Изменить статус игры может только её организатор.')
+}
+
+export async function fetchGameRatings(gameId: string): Promise<GameRating[]> {
+  const { data, error } = await getSupabase().rpc('get_game_ratings', { p_game_id: gameId })
+  if (error) throw error
+  return (data || []) as GameRating[]
+}
+
+export async function rateMatchParticipant(gameId: string, nickname: string, score: number): Promise<void> {
+  if (!Number.isInteger(score) || score < 1 || score > 10) {
+    throw new Error('Оценка должна быть целым числом от 1 до 10.')
+  }
+  const { error } = await getSupabase().rpc('rate_match_participant', {
+    p_game_id: gameId,
+    p_rated_nickname: nickname,
+    p_score: score,
+  })
+  if (error) throw error
+}
+
 export async function fetchTournaments(): Promise<Tournament[]> {
   const { data, error } = await getSupabase()
     .from('tournaments')
@@ -340,13 +396,29 @@ export async function fetchVisibleRegistrations(): Promise<TournamentRegistratio
 }
 
 export async function fetchMyBookings(userId: string): Promise<MyBooking[]> {
-  const { data, error } = await getSupabase()
+  const supabase = getSupabase()
+  const { data, error } = await supabase
     .from('bookings')
     .select('id,game_id,slots_count,payment_status,amount,currency,games(*)')
     .eq('user_id', userId)
     .order('created_at', { ascending: false })
   if (error) throw error
-  return (data || []) as unknown as MyBooking[]
+  const bookings = (data || []) as unknown as MyBooking[]
+  const gameIds = [...new Set(bookings.map((booking) => booking.games?.id).filter((id): id is string => Boolean(id)))]
+  if (!gameIds.length) return bookings
+
+  const { data: participantRows, error: participantError } = await supabase
+    .from('game_participants')
+    .select('game_id,participant_name,nickname,status')
+    .in('game_id', gameIds)
+  if (participantError) throw participantError
+  return bookings.map((booking) => ({
+    ...booking,
+    games: booking.games ? {
+      ...booking.games,
+      participants: (participantRows || []).filter((participant) => participant.game_id === booking.game_id),
+    } : null,
+  }))
 }
 
 export async function fetchLeaderboard(): Promise<LeaderboardEntry[]> {

@@ -21,24 +21,28 @@ import {
   createBooking,
   createGame,
   completeProfileSetup,
+  fetchGameRatings,
   fetchGameCreationSettings,
   fetchGames,
   fetchLeaderboard,
   fetchMyBookings,
+  fetchMyCreatedGames,
   fetchPlayerRatings,
   fetchTournaments,
   fetchVisibleRegistrations,
   getProfile,
   lookupFriend,
   registerByNickname,
+  rateMatchParticipant,
   signInByNickname,
   signOut,
   updateProfile,
   updateGame,
+  updateGameStatus,
   uploadReceipt,
 } from './lib/api'
 import { getSupabase, hasSupabaseConfig } from './lib/supabase'
-import type { Game, GameCreationSettings, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, Tournament, TournamentRegistration } from './lib/types'
+import type { Game, GameCreationSettings, GameRating, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, Tournament, TournamentRegistration } from './lib/types'
 
 type TabId = 'games' | 'championship' | 'rating' | 'my-games' | 'profile'
 type AuthMode = 'login' | 'register'
@@ -113,6 +117,15 @@ function gameSportLabel(sport: Game['sport']) {
   return 'Волейбол'
 }
 
+function gameStatusLabel(status: string) {
+  if (status === 'pending_payment') return 'Проверка оплаты'
+  if (status === 'rejected') return 'Отклонена'
+  if (status === 'in_progress') return 'Идёт'
+  if (status === 'completed') return 'Завершена'
+  if (status === 'closed') return 'Запись закрыта'
+  return 'Открыта'
+}
+
 function tournamentSportLabel(sport: Tournament['sport_type']) {
   if (sport === 'football') return 'Футбол'
   if (sport === 'basketball') return 'Баскетбол'
@@ -143,6 +156,7 @@ function App() {
   const [tournaments, setTournaments] = useState<Tournament[]>([])
   const [registrations, setRegistrations] = useState<TournamentRegistration[]>([])
   const [myBookings, setMyBookings] = useState<MyBooking[]>([])
+  const [createdGames, setCreatedGames] = useState<Game[]>([])
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([])
   const [selectedPlayer, setSelectedPlayer] = useState<LeaderboardEntry | null>(null)
   const [playerRatings, setPlayerRatings] = useState<PlayerRating[]>([])
@@ -157,6 +171,13 @@ function App() {
   const [sportFilter, setSportFilter] = useState<Game['sport'] | 'all'>('all')
   const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null)
   const [selectedGame, setSelectedGame] = useState<Game | null>(null)
+  const [gameRatings, setGameRatings] = useState<GameRating[]>([])
+  const [isLoadingGameRatings, setIsLoadingGameRatings] = useState(false)
+  const [gameRatingsError, setGameRatingsError] = useState<string | null>(null)
+  const [gameActionError, setGameActionError] = useState<string | null>(null)
+  const [isUpdatingGameStatus, setIsUpdatingGameStatus] = useState(false)
+  const [savingRatingNickname, setSavingRatingNickname] = useState<string | null>(null)
+  const [ratingScores, setRatingScores] = useState<Record<string, number>>({})
   const [isCreateGameOpen, setIsCreateGameOpen] = useState(false)
   const [isCreatingGame, setIsCreatingGame] = useState(false)
   const [createGameError, setCreateGameError] = useState<string | null>(null)
@@ -201,6 +222,7 @@ function App() {
   const [isSavingProfile, setIsSavingProfile] = useState(false)
   const [profileForm, setProfileForm] = useState({ name: '', nickname: '', age: '', phone: '', player_position: '' })
   const playerDetailsRequest = useRef(0)
+  const gameRatingsRequest = useRef(0)
 
   useEffect(() => {
     if (!hasSupabaseConfig) return
@@ -286,8 +308,14 @@ function App() {
             }
           }
         } else if (activeTab === 'my-games' && authUserId) {
-          const rows = await fetchMyBookings(authUserId)
-          if (mounted) setMyBookings(rows)
+          const [bookings, ownGames] = await Promise.all([
+            fetchMyBookings(authUserId),
+            fetchMyCreatedGames(authUserId),
+          ])
+          if (mounted) {
+            setMyBookings(bookings)
+            setCreatedGames(ownGames)
+          }
         } else if (activeTab === 'rating' && authUserId) {
           const rows = await fetchLeaderboard()
           if (mounted) setLeaderboard(rows)
@@ -306,6 +334,23 @@ function App() {
     void load()
     return () => { mounted = false }
   }, [activeTab, authUserId, refreshKey])
+
+  useEffect(() => {
+    const requestId = ++gameRatingsRequest.current
+    if (!selectedGame || !['in_progress', 'completed'].includes(selectedGame.status)) {
+      setGameRatings([])
+      setGameRatingsError(null)
+      setIsLoadingGameRatings(false)
+      return
+    }
+    setGameRatings([])
+    setGameRatingsError(null)
+    setIsLoadingGameRatings(true)
+    void fetchGameRatings(selectedGame.id)
+      .then((rows) => { if (requestId === gameRatingsRequest.current) setGameRatings(rows) })
+      .catch((ratingError) => { if (requestId === gameRatingsRequest.current) setGameRatingsError(errorMessage(ratingError)) })
+      .finally(() => { if (requestId === gameRatingsRequest.current) setIsLoadingGameRatings(false) })
+  }, [selectedGame?.id, selectedGame?.status])
 
   useEffect(() => {
     const shortId = guestName.trim()
@@ -352,14 +397,19 @@ function App() {
     const query = search.trim().toLowerCase()
     const matchesText = !query || [game.title, game.location, game.venue_name, game.venue_city, gameSportLabel(game.sport)]
       .some((value) => value?.toLowerCase().includes(query))
+    const isInProgress = game.status === 'in_progress'
     return matchesText && (sportFilter === 'all' || game.sport === sportFilter) &&
-      openForBooking(game) && new Date(game.match_start_at).getTime() > Date.now()
+      (isInProgress || (openForBooking(game) && new Date(game.match_start_at).getTime() > Date.now()))
   })
   const selectedTournament = tournaments.find((item) => item.id === selectedTournamentId) ?? tournaments[0] ?? null
   const isOwnGame = Boolean(selectedGame && selectedGame.admin_id === authUserId)
   const needsReceipt = Boolean(selectedGame && !isOwnGame && selectedGame.price_per_slot > 0)
   const currentProfileHandle = profileHandle(profile)
   const isAlreadyBooked = Boolean(selectedGame && currentProfileHandle && selectedGame.participants.some((participant) => participant.nickname === currentProfileHandle))
+  const canRateSelectedGame = Boolean(selectedGame && (
+    isOwnGame || selectedGame.participants.some((participant) =>
+      participant.status === 'confirmed' && participant.nickname === currentProfileHandle)
+  ))
   const guestIsShortId = /^[a-z]{2}\d{4}$/i.test(guestName.trim())
   const createRequiredMissing = [createGameForm.title, createGameForm.venueName, createGameForm.venueAddress, createGameForm.venueCity].some((value) => !value.trim())
   const creationFeeRequired = Boolean(profile && !profile.is_owner && creationSettings && creationSettings.fee > 0)
@@ -559,6 +609,16 @@ function App() {
     setReceipt(null)
   }
 
+  function openGameDetails(game: Game) {
+    setGameActionError(null)
+    setIsEditingGame(false)
+    setSelectedGame(game)
+    setSlots(1)
+    setGuestName('')
+    setFriend(null)
+    setReceipt(null)
+  }
+
   function clearPendingGame() {
     setPendingGameId(null)
     try { window.sessionStorage.removeItem('sportmatch.pendingGameId') } catch {}
@@ -624,6 +684,40 @@ function App() {
       setError(errorMessage(bookingError))
     } finally {
       setIsBooking(false)
+    }
+  }
+
+  async function changeGameStatus(status: 'in_progress' | 'completed') {
+    if (!selectedGame || selectedGame.admin_id !== authUserId) return
+    setIsUpdatingGameStatus(true)
+    setGameActionError(null)
+    try {
+      await updateGameStatus(selectedGame.id, status)
+      const updatedGame = { ...selectedGame, status }
+      setSelectedGame(updatedGame)
+      setGames((items) => items.map((item) => item.id === updatedGame.id ? updatedGame : item))
+      setCreatedGames((items) => items.map((item) => item.id === updatedGame.id ? updatedGame : item))
+      setNotice(status === 'in_progress' ? 'Игра началась.' : 'Игра завершена. Теперь можно выставить оценки участникам.')
+    } catch (statusError) {
+      setGameActionError(errorMessage(statusError))
+    } finally {
+      setIsUpdatingGameStatus(false)
+    }
+  }
+
+  async function submitGameRating(nickname: string, score: number) {
+    if (!selectedGame) return
+    setSavingRatingNickname(nickname)
+    setGameRatingsError(null)
+    try {
+      await rateMatchParticipant(selectedGame.id, nickname, score)
+      const rows = await fetchGameRatings(selectedGame.id)
+      setGameRatings(rows)
+      setNotice(`Оценка игрока @${nickname} сохранена.`)
+    } catch (ratingError) {
+      setGameRatingsError(errorMessage(ratingError))
+    } finally {
+      setSavingRatingNickname(null)
     }
   }
 
@@ -884,7 +978,7 @@ function App() {
                   </div>
                   <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
                     <span className="text-slate-500">Организатор: {game.admin_name || 'Игрок'}</span>
-                    <span className="inline-flex items-center gap-1 font-bold text-emerald-800 group-hover:gap-2">{isBookedByMe ? 'Вы записаны' : 'Записаться'} <ChevronRight size={16} /></span>
+                    <span className="inline-flex items-center gap-1 font-bold text-emerald-800 group-hover:gap-2">{game.status === 'in_progress' ? 'Игра идёт' : isBookedByMe ? 'Вы записаны' : 'Записаться'} <ChevronRight size={16} /></span>
                   </div>
                 </button>
               )
@@ -985,9 +1079,22 @@ function App() {
           <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Ваш календарь</p><h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-950">Мои игры</h1></div>
           <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700">Обновить</button>
         </div>
+        <div>
+          <h2 className="mb-3 text-base font-extrabold text-slate-950">Созданные игры</h2>
+          {createdGames.length ? <div className="grid gap-2 md:grid-cols-2">
+            {createdGames.map((game) => <button key={game.id} type="button" onClick={() => openGameDetails(game)} className="surface w-full p-4 text-left transition hover:border-emerald-300">
+              <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-bold text-emerald-700">{gameSportLabel(game.sport)}</p><h3 className="mt-1 truncate text-base font-extrabold text-slate-950">{game.title}</h3></div><span className="shrink-0 rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">{gameStatusLabel(game.status)}</span></div>
+              <p className="mt-2 text-sm text-slate-600">{formatDate(game.match_start_at)} · {formatTime(game.match_start_at)} · {occupiedSlots(game)}/{game.max_players} мест</p>
+              <p className="mt-1 inline-flex items-center gap-1 text-sm font-bold text-emerald-800">Открыть игру <ChevronRight size={16} /></p>
+            </button>)}
+          </div> : !isLoading ? <p className="text-sm text-slate-500">Вы ещё не создали ни одной игры.</p> : <div className="skeleton h-24 rounded-lg" />}
+        </div>
+        <div>
+          <h2 className="mb-3 text-base font-extrabold text-slate-950">Мои записи</h2>
         {myBookings.length ? myBookings.map((booking) => (
-          <BookingCard key={booking.id} booking={booking} />
+          <BookingCard key={booking.id} booking={booking} onOpen={booking.games ? () => openGameDetails(booking.games!) : undefined} />
         )) : !isLoading ? <EmptyState title="Записей пока нет" detail="Выберите игру и забронируйте место." icon={CalendarDays} /> : <div className="skeleton h-40 rounded-lg" />}
+        </div>
       </section>
     )
   }
@@ -1189,6 +1296,15 @@ function App() {
           canBook={canBook}
           isAlreadyBooked={isAlreadyBooked}
           isBooking={isBooking}
+          canRateGame={canRateSelectedGame}
+          currentRaterNickname={currentProfileHandle || ''}
+          gameRatings={gameRatings}
+          isLoadingGameRatings={isLoadingGameRatings}
+          gameRatingsError={gameRatingsError}
+          gameActionError={gameActionError}
+          isUpdatingGameStatus={isUpdatingGameStatus}
+          savingRatingNickname={savingRatingNickname}
+          ratingScores={ratingScores}
           isEditingGame={isEditingGame}
           editForm={editGameForm}
           editError={editGameError}
@@ -1198,6 +1314,10 @@ function App() {
           onCancelEdit={() => { setIsEditingGame(false); setEditGameError(null) }}
           onEditFormChange={(key, value) => setEditGameForm((form) => ({ ...form, [key]: value }))}
           onSubmitEdit={submitGameEdit}
+          onStartMatch={() => void changeGameStatus('in_progress')}
+          onFinishMatch={() => void changeGameStatus('completed')}
+          onRatingScoreChange={(nickname, score) => setRatingScores((scores) => ({ ...scores, [nickname]: score }))}
+          onRateParticipant={(nickname, score) => void submitGameRating(nickname, score)}
           onSlotsChange={setSlots}
           onGuestChange={setGuestName}
           onReceiptChange={setReceipt}
@@ -1289,7 +1409,7 @@ function PlayerDetailsDialog({ player, ratings, isLoading, error, onClose, onCop
   )
 }
 
-function BookingCard({ booking }: { booking: MyBooking }) {
+function BookingCard({ booking, onOpen }: { booking: MyBooking; onOpen?: () => void }) {
   const game = booking.games
   const statusLabel = booking.payment_status === 'confirmed'
     ? 'Подтверждена'
@@ -1304,6 +1424,7 @@ function BookingCard({ booking }: { booking: MyBooking }) {
         <span className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-bold ${statusColor}`}>{statusLabel}</span>
       </div>
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm text-slate-600"><span className="inline-flex items-center gap-1.5"><CalendarDays size={15} />{game ? formatDate(game.match_start_at) : 'Дата уточняется'}</span><span className="inline-flex items-center gap-1.5"><Users size={15} />{booking.slots_count} {booking.slots_count === 1 ? 'место' : 'места'}</span><span>{formatMoney(booking.amount, booking.currency || game?.currency || 'сом')}</span></div>
+      {onOpen && <button type="button" onClick={onOpen} className="mt-3 inline-flex items-center gap-1 text-sm font-bold text-emerald-800">Открыть игру <ChevronRight size={16} /></button>}
     </article>
   )
 }
@@ -1367,7 +1488,7 @@ function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament
   )
 }
 
-function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isAlreadyBooked, isBooking, isEditingGame, editForm, editError, isSavingGame, onClose, onStartEdit, onCancelEdit, onEditFormChange, onSubmitEdit, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
+function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isAlreadyBooked, isBooking, canRateGame, currentRaterNickname, gameRatings, isLoadingGameRatings, gameRatingsError, gameActionError, isUpdatingGameStatus, savingRatingNickname, ratingScores, isEditingGame, editForm, editError, isSavingGame, onClose, onStartMatch, onFinishMatch, onRatingScoreChange, onRateParticipant, onStartEdit, onCancelEdit, onEditFormChange, onSubmitEdit, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
   game: Game
   slots: 1 | 2
   guestName: string
@@ -1382,11 +1503,24 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
   canBook: boolean
   isAlreadyBooked: boolean
   isBooking: boolean
+  canRateGame: boolean
+  currentRaterNickname: string
+  gameRatings: GameRating[]
+  isLoadingGameRatings: boolean
+  gameRatingsError: string | null
+  gameActionError: string | null
+  isUpdatingGameStatus: boolean
+  savingRatingNickname: string | null
+  ratingScores: Record<string, number>
   isEditingGame: boolean
   editForm: GameEditForm
   editError: string | null
   isSavingGame: boolean
   onClose: () => void
+  onStartMatch: () => void
+  onFinishMatch: () => void
+  onRatingScoreChange: (nickname: string, score: number) => void
+  onRateParticipant: (nickname: string, score: number) => void
   onStartEdit: () => void
   onCancelEdit: () => void
   onEditFormChange: (key: keyof GameEditForm, value: string) => void
@@ -1398,10 +1532,19 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
 }) {
   const shortId = /^[a-z]{2}\d{4}$/i.test(guestName.trim())
   const editRequiredMissing = [editForm.title, editForm.venueName, editForm.venueAddress, editForm.venueCity].some((value) => !value.trim())
+  const rateableParticipants = game.participants.filter((participant) =>
+    participant.status === 'confirmed' && participant.nickname && participant.nickname !== currentRaterNickname)
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section role="dialog" aria-modal="true" aria-labelledby="booking-title" className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-xl bg-white p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6">
         <div className="mb-5 flex items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">{isEditingGame ? 'Настройки матча' : 'Запись на матч'}</p><h2 id="booking-title" className="mt-1 text-2xl font-extrabold text-slate-950">{isEditingGame ? 'Редактировать игру' : game.title}</h2>{!isEditingGame && <p className="mt-1 text-sm text-slate-500">{formatDate(game.match_start_at)} · {formatTime(game.match_start_at)} · {game.location}</p>}</div><button type="button" onClick={onClose} aria-label="Закрыть" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button></div>
+
+        {!isEditingGame && <div className="mb-4 space-y-2">
+          {game.status !== 'open' && <p className="rounded-lg bg-slate-100 p-3 text-sm font-bold text-slate-700">Статус игры: {gameStatusLabel(game.status)}</p>}
+          {isOwnGame && (game.status === 'open' || game.status === 'closed') && <button type="button" onClick={onStartMatch} disabled={isUpdatingGameStatus || !game.participants.some((participant) => participant.status === 'confirmed')} className="h-11 w-full rounded-lg bg-emerald-700 px-4 font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-50">{isUpdatingGameStatus ? 'Запускаем…' : game.participants.some((participant) => participant.status === 'confirmed') ? 'Начать игру' : 'Нет подтверждённых участников'}</button>}
+          {isOwnGame && game.status === 'in_progress' && <button type="button" onClick={onFinishMatch} disabled={isUpdatingGameStatus} className="h-11 w-full rounded-lg bg-slate-900 px-4 font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-50">{isUpdatingGameStatus ? 'Завершаем…' : 'Завершить игру'}</button>}
+          {gameActionError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-800">{gameActionError}</p>}
+        </div>}
 
         {isEditingGame ? <form onSubmit={onSubmitEdit} className="space-y-4">
           <Field label="Название" value={editForm.title} onChange={(value) => onEditFormChange('title', value)} maxLength={100} required />
@@ -1426,6 +1569,24 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
         </form> : <form onSubmit={onSubmit} className="space-y-5">
           {isOwnGame && <button type="button" onClick={onStartEdit} className="h-11 w-full rounded-lg border border-emerald-700 bg-emerald-50 px-4 font-bold text-emerald-900 hover:bg-emerald-100">Редактировать игру</button>}
           {game.participants.length > 0 && <section className="rounded-lg bg-slate-50 p-3"><h3 className="mb-2 text-sm font-extrabold text-slate-800">Участники игры</h3><div className="space-y-2">{game.participants.map((participant, index) => <div key={`${participant.nickname || participant.participant_name}-${index}`} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-slate-700">{participant.participant_name}{participant.nickname ? ` · @${participant.nickname}` : ''}</span><span className={`shrink-0 text-xs font-semibold ${participant.status === 'confirmed' ? 'text-emerald-700' : participant.status === 'pending' ? 'text-amber-700' : 'text-slate-500'}`}>{participant.status === 'confirmed' ? 'Подтверждена' : participant.status === 'pending' ? 'Ожидает подтверждения' : 'Отклонена'}</span></div>)}</div></section>}
+          {canRateGame && (game.status === 'in_progress' || game.status === 'completed') && <section className="space-y-3 rounded-lg border border-slate-200 p-3">
+            <h3 className="text-sm font-extrabold text-slate-900">Оценки игроков</h3>
+            {gameRatingsError && <p role="alert" className="text-sm font-semibold text-rose-700">{gameRatingsError}</p>}
+            {isLoadingGameRatings ? <p className="text-sm text-slate-500">Загружаем оценки…</p> : rateableParticipants.length ? rateableParticipants.map((participant) => {
+              const nickname = participant.nickname!
+              const savedRating = gameRatings.find((rating) =>
+                rating.rater_nickname?.toLowerCase() === currentRaterNickname.toLowerCase() &&
+                rating.rated_nickname?.toLowerCase() === nickname.toLowerCase())
+              const score = ratingScores[nickname] ?? 10
+              return <div key={nickname} className="space-y-2 rounded-md bg-slate-50 p-3">
+                <div className="flex items-center justify-between gap-3"><strong className="min-w-0 truncate text-sm text-slate-800">{participant.participant_name}</strong>{savedRating ? <span className="shrink-0 text-sm font-extrabold text-emerald-800">Ваша оценка: {savedRating.score} / 10</span> : <span className="shrink-0 text-sm font-bold text-slate-700">{score} / 10</span>}</div>
+                {!savedRating && <>
+                  <input type="range" min={1} max={10} step={1} value={score} aria-label={`Оценка игрока ${participant.participant_name}`} onChange={(event) => onRatingScoreChange(nickname, Number(event.target.value))} disabled={savingRatingNickname !== null} className="w-full accent-emerald-700" />
+                  <button type="button" onClick={() => onRateParticipant(nickname, score)} disabled={savingRatingNickname !== null} className="h-10 w-full rounded-lg bg-emerald-700 px-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{savingRatingNickname === nickname ? 'Сохраняем оценку…' : 'Выставить оценку'}</button>
+                </>}
+              </div>
+            }) : <p className="text-sm text-slate-500">Нет подтверждённых игроков для оценки.</p>}
+          </section>}
           <fieldset><legend className="mb-2 text-sm font-extrabold text-slate-800">Формат участия</legend><div className="grid grid-cols-2 gap-2">
             <SlotChoice selected={slots === 1} title="Только я" detail={formatMoney(game.price_per_slot, game.currency)} onClick={() => onSlotsChange(1)} />
             <SlotChoice selected={slots === 2} title="Я + Друг" detail={formatMoney(game.price_per_slot * 2, game.currency)} onClick={() => onSlotsChange(2)} />
