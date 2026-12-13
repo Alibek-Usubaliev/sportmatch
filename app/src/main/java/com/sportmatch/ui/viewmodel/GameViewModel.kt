@@ -196,6 +196,7 @@ class GameViewModel @Inject constructor(
                 }
                 result.fold(
                     onSuccess = {
+                        loadMyGames()
                         _creationState.value = GameCreationState(completed = true, pendingReview = true)
                     },
                     onFailure = { exception ->
@@ -225,6 +226,7 @@ class GameViewModel @Inject constructor(
                 result.fold(
                     onSuccess = { createdGameId ->
                         _games.value = listOf(game.copy(id = createdGameId)) + _games.value
+                        loadMyGames()
                         _creationState.value = GameCreationState(completed = true)
                     },
                     onFailure = { exception ->

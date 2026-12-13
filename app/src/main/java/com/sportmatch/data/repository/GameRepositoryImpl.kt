@@ -92,6 +92,7 @@ class GameRepositoryImpl : GameRepository {
                     put("card_number", paymentCardNumber)
                     put("receipt_url", receiptUrl)
                     put("receipt_hash", receiptHash)
+                    put("recognized_text", "")
                     put("status", "pending")
                 })
             } catch (cancellation: CancellationException) {
@@ -435,11 +436,15 @@ class GameRepositoryImpl : GameRepository {
         feeReceiptUrl: String? = null
     ): CreatedGameId {
         saveVenueIfNew(supabase, game)
-        return supabase.from("games")
+        val created = supabase.from("games")
         .insert(gamePayload(game, userId, adminName, feeReceiptUrl, status = "open")) {
             select()
         }
-        .decodeSingle()
+        .decodeSingle<CreatedGameId>()
+        if (created.adminId != userId) {
+            throw IllegalStateException("Игра сохранена без привязки к текущему организатору.")
+        }
+        return created
     }
 
     private fun gamePayload(
@@ -546,7 +551,8 @@ private data class GameOwnerFlag(
 
 @Serializable
 private data class CreatedGameId(
-    @SerialName("id") val id: String
+    @SerialName("id") val id: String,
+    @SerialName("admin_id") val adminId: String? = null
 )
 
 @Serializable

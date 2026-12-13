@@ -191,6 +191,9 @@ export async function createGame(
   const user = await supabase.auth.getUser()
   if (user.error) throw user.error
   if (!user.data.user) throw new Error('Войдите в профиль, чтобы создать игру.')
+  if (profile.id !== user.data.user.id) {
+    throw new Error('Загруженный профиль не совпадает с текущим аккаунтом. Обновите страницу и войдите снова.')
+  }
 
   const title = input.title.trim()
   const venueName = input.venueName.trim()
@@ -249,6 +252,9 @@ export async function createGame(
 
     if (error) throw error
     gameId = data.id
+    if (data.admin_id !== user.data.user.id) {
+      throw new Error('Supabase не привязал игру к текущему организатору.')
+    }
 
     if (feeRequired && receiptPath && creatorFeeReceipt) {
       const digest = await crypto.subtle.digest('SHA-256', await creatorFeeReceipt.arrayBuffer())
