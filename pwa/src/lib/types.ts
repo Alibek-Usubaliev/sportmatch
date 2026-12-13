@@ -81,6 +81,14 @@ export type CreateGameInput = {
   adminCardNumber: string
 }
 
+export type UpdateGameInput = Omit<CreateGameInput, 'sport'>
+
+export type GameCreationSettings = {
+  fee: number
+  currency: string
+  cardNumber: string
+}
+
 export type TournamentSlot = {
   number: number
   team_name?: string | null

@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js'
 import { getSupabase } from './supabase'
-import type { Booking, CreateGameInput, Game, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, ProfileUpdate, Tournament, TournamentRegistration } from './types'
+import type { Booking, CreateGameInput, Game, GameCreationSettings, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, ProfileUpdate, Tournament, TournamentRegistration, UpdateGameInput } from './types'
 
 const LOGIN_EMAIL_DOMAIN = '@login.sportmatch.invalid'
 
@@ -165,37 +165,152 @@ export async function fetchGames(): Promise<Game[]> {
   })) as Game[]
 }
 
-export async function createGame(input: CreateGameInput, profile: Profile): Promise<Game> {
+export async function fetchGameCreationSettings(): Promise<GameCreationSettings> {
+  const { data, error } = await getSupabase()
+    .from('app_settings')
+    .select('creation_fee,game_creation_price,creation_fee_currency,currency,owner_card_number,card_number')
+    .eq('id', 'default')
+    .maybeSingle()
+  if (error) throw error
+  if (!data) throw new Error('Настройки оплаты создания игры не найдены.')
+  const fee = Number(data.creation_fee ?? data.game_creation_price ?? 0)
+  if (!Number.isFinite(fee) || fee < 0) throw new Error('Некорректно настроена комиссия за создание игры.')
+  return {
+    fee,
+    currency: data.creation_fee_currency || data.currency || 'сом',
+    cardNumber: data.owner_card_number || data.card_number || '',
+  }
+}
+
+export async function createGame(
+  input: CreateGameInput,
+  profile: Profile,
+  creatorFeeReceipt: File | null = null,
+): Promise<Game> {
   const supabase = getSupabase()
   const user = await supabase.auth.getUser()
   if (user.error) throw user.error
   if (!user.data.user) throw new Error('Войдите в профиль, чтобы создать игру.')
 
-  const location = [input.venueName, input.venueAddress, input.venueCity].filter(Boolean).join(', ') || 'Площадка уточняется'
+  const title = input.title.trim()
+  const venueName = input.venueName.trim()
+  const venueAddress = input.venueAddress.trim()
+  const venueCity = input.venueCity.trim()
+  if (!title || !venueName || !venueAddress || !venueCity) {
+    throw new Error('Заполните название, площадку, адрес и город игры.')
+  }
+
+  const { data: ownerData, error: ownerError } = await supabase
+    .from('profiles')
+    .select('is_owner')
+    .eq('id', user.data.user.id)
+    .single()
+  if (ownerError) throw ownerError
+
+  const settings = await fetchGameCreationSettings()
+  const feeRequired = !ownerData.is_owner && settings.fee > 0
+  if (feeRequired && !creatorFeeReceipt) {
+    throw new Error('Для создания игры с комиссией сначала прикрепите чек об оплате.')
+  }
+  if (feeRequired && !settings.cardNumber.trim()) {
+    throw new Error('Реквизиты для оплаты комиссии не настроены.')
+  }
+
+  const receiptPath = feeRequired && creatorFeeReceipt
+    ? await uploadReceipt(user.data.user.id, creatorFeeReceipt)
+    : null
+  let gameId: string | null = null
+  try {
+    const location = [venueName, venueAddress, venueCity].join(', ')
+    const { data, error } = await supabase
+      .from('games')
+      .insert({
+        admin_id: user.data.user.id,
+        admin_name: profile.name?.trim() || profile.nickname || 'Организатор',
+        sport: input.sport,
+        title,
+        location,
+        venue_name: venueName,
+        venue_address: venueAddress,
+        venue_city: venueCity,
+        match_start_at: input.matchStartAt,
+        registration_deadline: input.registrationDeadline,
+        max_players: input.maxPlayers,
+        total_cost: input.totalCost,
+        price_per_slot: input.pricePerSlot,
+        admin_card_number: input.adminCardNumber.trim(),
+        creator_fee_receipt_url: receiptPath,
+        is_random_teams: true,
+        currency: 'сом',
+        status: 'open',
+      })
+      .select('*')
+      .single()
+
+    if (error) throw error
+    gameId = data.id
+
+    if (feeRequired && receiptPath && creatorFeeReceipt) {
+      const digest = await crypto.subtle.digest('SHA-256', await creatorFeeReceipt.arrayBuffer())
+      const receiptHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+      const { error: paymentError } = await supabase.from('game_payments').insert({
+        user_id: user.data.user.id,
+        game_id: data.id,
+        amount: settings.fee,
+        card_number: settings.cardNumber,
+        receipt_url: receiptPath,
+        receipt_hash: receiptHash,
+        recognized_text: '',
+        status: 'pending',
+      })
+      if (paymentError) throw paymentError
+    }
+
+    return { ...data, participants: [] } as Game
+  } catch (createError) {
+    if (gameId) {
+      await supabase.from('games').delete().eq('id', gameId)
+    }
+    if (receiptPath) {
+      await supabase.storage.from('receipts').remove([receiptPath])
+    }
+    throw createError
+  }
+}
+
+export async function updateGame(gameId: string, input: UpdateGameInput): Promise<Game> {
+  const supabase = getSupabase()
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  if (userError) throw userError
+  if (!user) throw new Error('Войдите в профиль, чтобы изменить игру.')
+
+  const title = input.title.trim()
+  const venueName = input.venueName.trim()
+  const venueAddress = input.venueAddress.trim()
+  const venueCity = input.venueCity.trim()
+  if (!title || !venueName || !venueAddress || !venueCity) {
+    throw new Error('Заполните название, площадку, адрес и город игры.')
+  }
+
   const { data, error } = await supabase
     .from('games')
-    .insert({
-      admin_id: user.data.user.id,
-      admin_name: profile.name?.trim() || profile.nickname || 'Организатор',
-      sport: input.sport,
-      title: input.title.trim(),
-      location,
-      venue_name: input.venueName.trim() || null,
-      venue_address: input.venueAddress.trim() || null,
-      venue_city: input.venueCity.trim() || null,
+    .update({
+      title,
+      location: [venueName, venueAddress, venueCity].join(', '),
+      venue_name: venueName,
+      venue_address: venueAddress,
+      venue_city: venueCity,
       match_start_at: input.matchStartAt,
       registration_deadline: input.registrationDeadline,
       max_players: input.maxPlayers,
       total_cost: input.totalCost,
       price_per_slot: input.pricePerSlot,
       admin_card_number: input.adminCardNumber.trim(),
-      is_random_teams: true,
-      currency: 'сом',
-      status: 'open',
     })
+    .eq('id', gameId)
+    .eq('admin_id', user.id)
     .select('*')
     .single()
-
   if (error) throw error
   return { ...data, participants: [] } as Game
 }

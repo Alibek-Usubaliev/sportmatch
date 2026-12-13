@@ -21,6 +21,7 @@ import {
   createBooking,
   createGame,
   completeProfileSetup,
+  fetchGameCreationSettings,
   fetchGames,
   fetchLeaderboard,
   fetchMyBookings,
@@ -33,13 +34,25 @@ import {
   signInByNickname,
   signOut,
   updateProfile,
+  updateGame,
   uploadReceipt,
 } from './lib/api'
 import { getSupabase, hasSupabaseConfig } from './lib/supabase'
-import type { Game, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, Tournament, TournamentRegistration } from './lib/types'
+import type { Game, GameCreationSettings, LeaderboardEntry, MatchFriend, MyBooking, PlayerRating, Profile, Tournament, TournamentRegistration } from './lib/types'
 
 type TabId = 'games' | 'championship' | 'rating' | 'my-games' | 'profile'
 type AuthMode = 'login' | 'register'
+type GameEditForm = {
+  title: string
+  matchStartAt: string
+  registrationDeadline: string
+  venueName: string
+  venueAddress: string
+  venueCity: string
+  maxPlayers: string
+  pricePerSlot: string
+  adminCardNumber: string
+}
 
 const tabs: Array<{ id: TabId; label: string; icon: LucideIcon }> = [
   { id: 'games', label: 'Игры', icon: Activity },
@@ -86,6 +99,12 @@ function formatFullDate(value: string | null) {
   return Number.isNaN(date.getTime())
     ? 'Дата уточняется'
     : new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).format(date)
+}
+
+function toLocalDateTimeInput(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
 
 function gameSportLabel(sport: Game['sport']) {
@@ -140,6 +159,17 @@ function App() {
   const [selectedGame, setSelectedGame] = useState<Game | null>(null)
   const [isCreateGameOpen, setIsCreateGameOpen] = useState(false)
   const [isCreatingGame, setIsCreatingGame] = useState(false)
+  const [createGameError, setCreateGameError] = useState<string | null>(null)
+  const [creationSettings, setCreationSettings] = useState<GameCreationSettings | null>(null)
+  const [isLoadingCreationSettings, setIsLoadingCreationSettings] = useState(false)
+  const [creationReceipt, setCreationReceipt] = useState<File | null>(null)
+  const [isEditingGame, setIsEditingGame] = useState(false)
+  const [isSavingGame, setIsSavingGame] = useState(false)
+  const [editGameError, setEditGameError] = useState<string | null>(null)
+  const [editGameForm, setEditGameForm] = useState<GameEditForm>({
+    title: '', matchStartAt: '', registrationDeadline: '', venueName: '', venueAddress: '', venueCity: '',
+    maxPlayers: '', pricePerSlot: '', adminCardNumber: '',
+  })
   const [createGameForm, setCreateGameForm] = useState({
     sport: 'mini_football' as Game['sport'],
     title: '',
@@ -331,6 +361,8 @@ function App() {
   const currentProfileHandle = profileHandle(profile)
   const isAlreadyBooked = Boolean(selectedGame && currentProfileHandle && selectedGame.participants.some((participant) => participant.nickname === currentProfileHandle))
   const guestIsShortId = /^[a-z]{2}\d{4}$/i.test(guestName.trim())
+  const createRequiredMissing = [createGameForm.title, createGameForm.venueName, createGameForm.venueAddress, createGameForm.venueCity].some((value) => !value.trim())
+  const creationFeeRequired = Boolean(profile && !profile.is_owner && creationSettings && creationSettings.fee > 0)
   const availableSlots = selectedGame ? selectedGame.max_players - occupiedSlots(selectedGame) : 0
   const canBook = Boolean(
     profile && selectedGame && !isAlreadyBooked && openForBooking(selectedGame) && availableSlots >= slots &&
@@ -344,8 +376,15 @@ function App() {
       setNotice('Войдите или создайте профиль, чтобы создать игру.')
       return
     }
-    setError(null)
+    setCreateGameError(null)
+    setCreationReceipt(null)
+    setCreationSettings(null)
     setIsCreateGameOpen(true)
+    setIsLoadingCreationSettings(true)
+    void fetchGameCreationSettings()
+      .then(setCreationSettings)
+      .catch((settingsError) => setCreateGameError(errorMessage(settingsError)))
+      .finally(() => setIsLoadingCreationSettings(false))
   }
 
   async function submitCreateGame(event: FormEvent<HTMLFormElement>) {
@@ -357,6 +396,11 @@ function App() {
       return
     }
 
+    if ([createGameForm.title, createGameForm.venueName, createGameForm.venueAddress, createGameForm.venueCity].some((value) => !value.trim())) {
+      setCreateGameError('Заполните название, площадку, адрес и город игры.')
+      return
+    }
+
     const matchStart = new Date(createGameForm.matchStartAt)
     const deadline = createGameForm.registrationDeadline
       ? new Date(createGameForm.registrationDeadline)
@@ -364,29 +408,29 @@ function App() {
     const maxPlayers = Number(createGameForm.maxPlayers)
     const pricePerSlot = Number(createGameForm.pricePerSlot)
 
-    if (!createGameForm.title.trim()) {
-      setError('Введите название игры.')
-      return
-    }
     if (Number.isNaN(matchStart.getTime()) || matchStart.getTime() <= Date.now()) {
-      setError('Укажите дату и время начала в будущем.')
+      setCreateGameError('Укажите дату и время начала в будущем.')
       return
     }
     if (Number.isNaN(deadline.getTime()) || deadline.getTime() >= matchStart.getTime() || deadline.getTime() > matchStart.getTime() - 15 * 60 * 1000) {
-      setError('Дедлайн регистрации должен быть минимум за 15 минут до начала игры.')
+      setCreateGameError('Дедлайн регистрации должен быть минимум за 15 минут до начала игры.')
       return
     }
     if (!Number.isInteger(maxPlayers) || maxPlayers < 2) {
-      setError('Число мест должно быть целым числом не меньше 2.')
+      setCreateGameError('Число мест должно быть целым числом не меньше 2.')
       return
     }
     if (!Number.isFinite(pricePerSlot) || pricePerSlot < 0) {
-      setError('Стоимость участия не может быть отрицательной.')
+      setCreateGameError('Стоимость участия не может быть отрицательной.')
+      return
+    }
+    if (creationFeeRequired && !creationReceipt) {
+      setCreateGameError('Прикрепите чек об оплате комиссии перед созданием игры.')
       return
     }
 
     setIsCreatingGame(true)
-    setError(null)
+    setCreateGameError(null)
     try {
       await createGame({
         sport: createGameForm.sport,
@@ -400,8 +444,9 @@ function App() {
         pricePerSlot,
         totalCost: pricePerSlot * maxPlayers,
         adminCardNumber: createGameForm.adminCardNumber,
-      }, profile)
+      }, profile, creationReceipt)
       setIsCreateGameOpen(false)
+      setCreationReceipt(null)
       setCreateGameForm({
         sport: 'mini_football',
         title: '',
@@ -418,14 +463,88 @@ function App() {
       setRefreshKey((value) => value + 1)
       setActiveTab('games')
     } catch (createError) {
-      setError(errorMessage(createError))
+      setCreateGameError(errorMessage(createError))
     } finally {
       setIsCreatingGame(false)
     }
   }
 
+  function beginGameEdit(game: Game) {
+    if (game.admin_id !== authUserId) return
+    setEditGameForm({
+      title: game.title, // Title of the game
+      matchStartAt: toLocalDateTimeInput(game.match_start_at),
+      registrationDeadline: toLocalDateTimeInput(game.registration_deadline),
+      venueName: game.venue_name || '',
+      venueAddress: game.venue_address || '',
+      venueCity: game.venue_city || '',
+      maxPlayers: String(game.max_players),
+      pricePerSlot: String(game.price_per_slot),
+      adminCardNumber: game.admin_card_number || '',
+    })
+    setEditGameError(null)
+    setIsEditingGame(true)
+  }
+
+  async function submitGameEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedGame || selectedGame.admin_id !== authUserId) return
+    if ([editGameForm.title, editGameForm.venueName, editGameForm.venueAddress, editGameForm.venueCity].some((value) => !value.trim())) {
+      setEditGameError('Заполните название, площадку, адрес и город игры.')
+      return
+    }
+
+    const matchStart = new Date(editGameForm.matchStartAt)
+    const deadline = new Date(editGameForm.registrationDeadline)
+    const maxPlayers = Number(editGameForm.maxPlayers)
+    const pricePerSlot = Number(editGameForm.pricePerSlot)
+    if (Number.isNaN(matchStart.getTime()) || matchStart.getTime() <= Date.now()) {
+      setEditGameError('Укажите дату и время начала в будущем.')
+      return
+    }
+    if (Number.isNaN(deadline.getTime()) || deadline.getTime() > matchStart.getTime() - 15 * 60 * 1000) {
+      setEditGameError('Дедлайн записи должен быть минимум за 15 минут до начала игры.')
+      return
+    }
+    if (!Number.isInteger(maxPlayers) || maxPlayers < 2) {
+      setEditGameError('Число мест должно быть целым числом не меньше 2.')
+      return
+    }
+    if (!Number.isFinite(pricePerSlot) || pricePerSlot < 0) {
+      setEditGameError('Стоимость за место не может быть отрицательной.')
+      return
+    }
+
+    setIsSavingGame(true)
+    setEditGameError(null)
+    try {
+      const updatedGame = await updateGame(selectedGame.id, {
+        title: editGameForm.title,
+        matchStartAt: matchStart.toISOString(),
+        registrationDeadline: deadline.toISOString(),
+        venueName: editGameForm.venueName,
+        venueAddress: editGameForm.venueAddress,
+        venueCity: editGameForm.venueCity,
+        maxPlayers,
+        pricePerSlot,
+        totalCost: maxPlayers * pricePerSlot,
+        adminCardNumber: editGameForm.adminCardNumber,
+      })
+      const gameWithParticipants = { ...updatedGame, participants: selectedGame.participants }
+      setSelectedGame(gameWithParticipants)
+      setGames((items) => items.map((item) => item.id === gameWithParticipants.id ? gameWithParticipants : item))
+      setIsEditingGame(false)
+      setNotice('Игра обновлена.')
+    } catch (saveError) {
+      setEditGameError(errorMessage(saveError))
+    } finally {
+      setIsSavingGame(false)
+    }
+  }
+
   function openBooking(game: Game) {
     setError(null)
+    setIsEditingGame(false)
     if (!profile) {
       setPendingGameId(game.id)
       try { window.sessionStorage.setItem('sportmatch.pendingGameId', game.id) } catch {}
@@ -461,6 +580,7 @@ function App() {
       return
     }
     setError(null)
+    setIsEditingGame(false)
     setSelectedGame(game)
     setSlots(1)
     setGuestName('')
@@ -1025,20 +1145,29 @@ function App() {
 
             <form onSubmit={submitCreateGame} className="space-y-4">
               <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">Вид спорта</span><select value={createGameForm.sport} onChange={(event) => setCreateGameForm((form) => ({ ...form, sport: event.target.value as Game['sport'] }))} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950"><option value="mini_football">Мини-футбол</option><option value="basketball">Баскетбол</option><option value="volleyball">Волейбол</option></select></label>
-              <Field label="Название" value={createGameForm.title} onChange={(value) => setCreateGameForm((form) => ({ ...form, title: value }))} maxLength={100} required />
+              <Field label="Название" value={createGameForm.title} onChange={(value) => { setCreateGameForm((form) => ({ ...form, title: value })); setCreateGameError(null) }} maxLength={100} required />
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Дата и время начала" value={createGameForm.matchStartAt} onChange={(value) => setCreateGameForm((form) => ({ ...form, matchStartAt: value }))} type="datetime-local" required />
                 <Field label="Дедлайн записи" value={createGameForm.registrationDeadline} onChange={(value) => setCreateGameForm((form) => ({ ...form, registrationDeadline: value }))} type="datetime-local" />
               </div>
-              <Field label="Площадка" value={createGameForm.venueName} onChange={(value) => setCreateGameForm((form) => ({ ...form, venueName: value }))} maxLength={100} />
-              <Field label="Адрес" value={createGameForm.venueAddress} onChange={(value) => setCreateGameForm((form) => ({ ...form, venueAddress: value }))} maxLength={160} />
-              <Field label="Город" value={createGameForm.venueCity} onChange={(value) => setCreateGameForm((form) => ({ ...form, venueCity: value }))} maxLength={80} />
+              <Field label="Площадка" value={createGameForm.venueName} onChange={(value) => { setCreateGameForm((form) => ({ ...form, venueName: value })); setCreateGameError(null) }} maxLength={100} required />
+              <Field label="Адрес" value={createGameForm.venueAddress} onChange={(value) => { setCreateGameForm((form) => ({ ...form, venueAddress: value })); setCreateGameError(null) }} maxLength={160} required />
+              <Field label="Город" value={createGameForm.venueCity} onChange={(value) => { setCreateGameForm((form) => ({ ...form, venueCity: value })); setCreateGameError(null) }} maxLength={80} required />
+              {createRequiredMissing && <p role="alert" className="text-sm font-semibold text-rose-700">Заполните название, площадку, адрес и город игры.</p>}
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Число мест" value={createGameForm.maxPlayers} onChange={(value) => setCreateGameForm((form) => ({ ...form, maxPlayers: value }))} type="number" min={2} required />
                 <Field label="Стоимость за место" value={createGameForm.pricePerSlot} onChange={(value) => setCreateGameForm((form) => ({ ...form, pricePerSlot: value }))} type="number" min={0} />
               </div>
               <Field label="Реквизиты организатора" value={createGameForm.adminCardNumber} onChange={(value) => setCreateGameForm((form) => ({ ...form, adminCardNumber: value }))} maxLength={128} />
-              <button type="submit" disabled={isCreatingGame} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">{isCreatingGame ? 'Создаём…' : 'Создать игру'}</button>
+              {creationFeeRequired && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                <p className="text-sm font-extrabold text-slate-900">Комиссия за создание: {formatMoney(creationSettings?.fee || 0, creationSettings?.currency)}</p>
+                <p className="rounded-md bg-white p-2.5 font-mono text-sm text-slate-800">{creationSettings?.cardNumber || 'Реквизиты не настроены'}</p>
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:border-emerald-500"><FileUp size={18} />{creationReceipt ? creationReceipt.name : 'Прикрепить чек комиссии'}<input type="file" accept="image/jpeg,image/png,image/webp" required className="sr-only" onChange={(event) => { setCreationReceipt(event.target.files?.[0] || null); setCreateGameError(null) }} /></label>
+                <p className="text-xs text-slate-600">JPG, PNG или WebP, до 8 МБ. Без чека игра не будет создана.</p>
+              </div>}
+              {isLoadingCreationSettings && <p className="text-sm text-slate-500">Проверяем условия создания игры…</p>}
+              {createGameError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-800">{createGameError}</p>}
+              <button type="submit" disabled={isCreatingGame || isLoadingCreationSettings || !creationSettings || createRequiredMissing || (creationFeeRequired && !creationReceipt)} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">{isCreatingGame ? 'Создаём…' : 'Создать игру'}</button>
             </form>
           </section>
         </div>
@@ -1060,7 +1189,15 @@ function App() {
           canBook={canBook}
           isAlreadyBooked={isAlreadyBooked}
           isBooking={isBooking}
-          onClose={() => setSelectedGame(null)}
+          isEditingGame={isEditingGame}
+          editForm={editGameForm}
+          editError={editGameError}
+          isSavingGame={isSavingGame}
+          onClose={() => { setSelectedGame(null); setIsEditingGame(false) }}
+          onStartEdit={() => beginGameEdit(selectedGame)}
+          onCancelEdit={() => { setIsEditingGame(false); setEditGameError(null) }}
+          onEditFormChange={(key, value) => setEditGameForm((form) => ({ ...form, [key]: value }))}
+          onSubmitEdit={submitGameEdit}
           onSlotsChange={setSlots}
           onGuestChange={setGuestName}
           onReceiptChange={setReceipt}
@@ -1097,7 +1234,7 @@ function Field({ label, value, onChange, type = 'text', autoComplete, minLength,
   max?: number
   required?: boolean
 }) {
-  return <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">{label}</span><input type={type} value={value} onChange={(event) => onChange(event.target.value)} autoComplete={autoComplete} minLength={minLength} maxLength={maxLength} min={min} max={max} required={required} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950 placeholder:text-slate-400" /></label>
+  return <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">{label}{required && <span className="text-rose-600"> *</span>}</span><input type={type} value={value} onChange={(event) => onChange(event.target.value)} autoComplete={autoComplete} minLength={minLength} maxLength={maxLength} min={min} max={max} required={required} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950 placeholder:text-slate-400" /></label>
 }
 
 function InfoTile({ label, value }: { label: string; value: string }) {
@@ -1230,7 +1367,7 @@ function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament
   )
 }
 
-function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isAlreadyBooked, isBooking, onClose, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
+function BookingSheet({ game, slots, guestName, friend, friendMessage, isLookingUpFriend, receipt, isSignedIn, isOwnGame, needsReceipt, availableSlots, canBook, isAlreadyBooked, isBooking, isEditingGame, editForm, editError, isSavingGame, onClose, onStartEdit, onCancelEdit, onEditFormChange, onSubmitEdit, onSlotsChange, onGuestChange, onReceiptChange, onSubmit }: {
   game: Game
   slots: 1 | 2
   guestName: string
@@ -1245,19 +1382,49 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
   canBook: boolean
   isAlreadyBooked: boolean
   isBooking: boolean
+  isEditingGame: boolean
+  editForm: GameEditForm
+  editError: string | null
+  isSavingGame: boolean
   onClose: () => void
+  onStartEdit: () => void
+  onCancelEdit: () => void
+  onEditFormChange: (key: keyof GameEditForm, value: string) => void
+  onSubmitEdit: (event: FormEvent<HTMLFormElement>) => void
   onSlotsChange: (value: 1 | 2) => void
   onGuestChange: (value: string) => void
   onReceiptChange: (value: File | null) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }) {
   const shortId = /^[a-z]{2}\d{4}$/i.test(guestName.trim())
+  const editRequiredMissing = [editForm.title, editForm.venueName, editForm.venueAddress, editForm.venueCity].some((value) => !value.trim())
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section role="dialog" aria-modal="true" aria-labelledby="booking-title" className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-xl bg-white p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6">
-        <div className="mb-5 flex items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Запись на матч</p><h2 id="booking-title" className="mt-1 text-2xl font-extrabold text-slate-950">{game.title}</h2><p className="mt-1 text-sm text-slate-500">{formatDate(game.match_start_at)} · {formatTime(game.match_start_at)} · {game.location}</p></div><button type="button" onClick={onClose} aria-label="Закрыть" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button></div>
+        <div className="mb-5 flex items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">{isEditingGame ? 'Настройки матча' : 'Запись на матч'}</p><h2 id="booking-title" className="mt-1 text-2xl font-extrabold text-slate-950">{isEditingGame ? 'Редактировать игру' : game.title}</h2>{!isEditingGame && <p className="mt-1 text-sm text-slate-500">{formatDate(game.match_start_at)} · {formatTime(game.match_start_at)} · {game.location}</p>}</div><button type="button" onClick={onClose} aria-label="Закрыть" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button></div>
 
-        <form onSubmit={onSubmit} className="space-y-5">
+        {isEditingGame ? <form onSubmit={onSubmitEdit} className="space-y-4">
+          <Field label="Название" value={editForm.title} onChange={(value) => onEditFormChange('title', value)} maxLength={100} required />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Дата и время начала" value={editForm.matchStartAt} onChange={(value) => onEditFormChange('matchStartAt', value)} type="datetime-local" required />
+            <Field label="Дедлайн записи" value={editForm.registrationDeadline} onChange={(value) => onEditFormChange('registrationDeadline', value)} type="datetime-local" required />
+          </div>
+          <Field label="Площадка" value={editForm.venueName} onChange={(value) => onEditFormChange('venueName', value)} maxLength={100} required />
+          <Field label="Адрес" value={editForm.venueAddress} onChange={(value) => onEditFormChange('venueAddress', value)} maxLength={160} required />
+          <Field label="Город" value={editForm.venueCity} onChange={(value) => onEditFormChange('venueCity', value)} maxLength={80} required />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Число мест" value={editForm.maxPlayers} onChange={(value) => onEditFormChange('maxPlayers', value)} type="number" min={2} required />
+            <Field label="Стоимость за место" value={editForm.pricePerSlot} onChange={(value) => onEditFormChange('pricePerSlot', value)} type="number" min={0} required />
+          </div>
+          <Field label="Реквизиты организатора" value={editForm.adminCardNumber} onChange={(value) => onEditFormChange('adminCardNumber', value)} maxLength={128} />
+          {editRequiredMissing && <p role="alert" className="text-sm font-semibold text-rose-700">Заполните название, площадку, адрес и город игры.</p>}
+          {editError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-800">{editError}</p>}
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={onCancelEdit} className="h-12 rounded-lg border border-slate-300 bg-white px-3 font-bold text-slate-700">Отмена</button>
+            <button type="submit" disabled={isSavingGame || editRequiredMissing} className="h-12 rounded-lg bg-emerald-600 px-3 font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-50">{isSavingGame ? 'Сохраняем…' : 'Сохранить'}</button>
+          </div>
+        </form> : <form onSubmit={onSubmit} className="space-y-5">
+          {isOwnGame && <button type="button" onClick={onStartEdit} className="h-11 w-full rounded-lg border border-emerald-700 bg-emerald-50 px-4 font-bold text-emerald-900 hover:bg-emerald-100">Редактировать игру</button>}
           {game.participants.length > 0 && <section className="rounded-lg bg-slate-50 p-3"><h3 className="mb-2 text-sm font-extrabold text-slate-800">Участники игры</h3><div className="space-y-2">{game.participants.map((participant, index) => <div key={`${participant.nickname || participant.participant_name}-${index}`} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate text-slate-700">{participant.participant_name}{participant.nickname ? ` · @${participant.nickname}` : ''}</span><span className={`shrink-0 text-xs font-semibold ${participant.status === 'confirmed' ? 'text-emerald-700' : participant.status === 'pending' ? 'text-amber-700' : 'text-slate-500'}`}>{participant.status === 'confirmed' ? 'Подтверждена' : participant.status === 'pending' ? 'Ожидает подтверждения' : 'Отклонена'}</span></div>)}</div></section>}
           <fieldset><legend className="mb-2 text-sm font-extrabold text-slate-800">Формат участия</legend><div className="grid grid-cols-2 gap-2">
             <SlotChoice selected={slots === 1} title="Только я" detail={formatMoney(game.price_per_slot, game.currency)} onClick={() => onSlotsChange(1)} />
@@ -1280,7 +1447,7 @@ function BookingSheet({ game, slots, guestName, friend, friendMessage, isLooking
 
           {!isSignedIn && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Перед записью войдите в профиль.</p>}
           <button type="submit" disabled={!canBook} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{isBooking ? 'Записываем…' : isAlreadyBooked ? 'Вы уже записаны' : isOwnGame || !needsReceipt ? 'Записаться' : 'Оплатил, записаться'}</button>
-        </form>
+        </form>}
       </section>
     </div>
   )

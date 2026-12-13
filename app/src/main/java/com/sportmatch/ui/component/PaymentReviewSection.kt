@@ -130,21 +130,21 @@ private fun ReviewCard(
                         onClick = onApprove,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
                     ) {
-                        Text(approveLabel, maxLines = 1, softWrap = false, fontSize = 12.sp)
+                        Text(approveLabel, maxLines = 1, softWrap = false, fontSize = 11.sp)
                     }
                 }
                 OutlinedButton(
                     onClick = onReject,
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text("Отклонить", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                    Text("Отклонить", maxLines = 1, softWrap = false, fontSize = 11.sp)
                 }
             }
         }
