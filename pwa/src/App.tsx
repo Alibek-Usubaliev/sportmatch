@@ -730,6 +730,11 @@ function App() {
     setGameActionError(null)
     try {
       await reviewBookingPayment(bookingId, approve)
+      const refreshedGames = await fetchGames()
+      setGames(refreshedGames)
+      setSelectedGame((current) => current
+        ? refreshedGames.find((game) => game.id === current.id) ?? current
+        : current)
       setNotice(approve ? 'Заявка подтверждена.' : 'Заявка отклонена.')
       setRefreshKey((value) => value + 1)
     } catch (reviewError) {
