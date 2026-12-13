@@ -396,6 +396,51 @@ export async function reviewTournamentRegistration(registrationId: string, appro
   if (error) throw error
 }
 
+export async function registerTournamentTeam(input: {
+  tournamentId: string
+  slotNumber: number | null
+  teamName: string
+  squadPlayers: string[]
+  receiptUrl: string | null
+}): Promise<TournamentRegistration> {
+  const supabase = getSupabase()
+  const { data: authData, error: authError } = await supabase.auth.getUser()
+  if (authError) throw authError
+  const user = authData.user
+  if (!user) throw new Error('Войдите в профиль, чтобы заявить команду.')
+
+  const { data: tournament, error: tournamentError } = await supabase
+    .from('tournaments')
+    .select('entry_fee,currency,status')
+    .eq('id', input.tournamentId)
+    .single()
+  if (tournamentError) throw tournamentError
+  if (tournament.status === 'active' || tournament.status === 'completed') {
+    throw new Error('Регистрация на этот турнир закрыта.')
+  }
+  if (Number(tournament.entry_fee) > 0 && !input.receiptUrl) {
+    throw new Error('Для платного турнира прикрепите чек об оплате взноса.')
+  }
+
+  const { data, error } = await supabase
+    .from('tournament_registrations')
+    .insert({
+      tournament_id: input.tournamentId,
+      user_id: user.id,
+      team_name: input.teamName,
+      squad_players: input.squadPlayers,
+      fee_paid: Number(tournament.entry_fee) || 0,
+      currency: tournament.currency || 'сом',
+      receipt_url: input.receiptUrl,
+      slot_number: input.slotNumber,
+      status: 'pending',
+    })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as unknown as TournamentRegistration
+}
+
 export async function fetchVisibleRegistrations(): Promise<TournamentRegistration[]> {
   const { data, error } = await getSupabase()
     .from('tournament_registrations')

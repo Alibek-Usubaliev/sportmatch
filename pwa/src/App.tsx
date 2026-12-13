@@ -34,6 +34,7 @@ import {
   getProfile,
   lookupFriend,
   registerByNickname,
+  registerTournamentTeam,
   rateMatchParticipant,
   reviewTournamentRegistration,
   reviewBookingPayment,
@@ -222,6 +223,13 @@ function App() {
   const [isLookingUpFriend, setIsLookingUpFriend] = useState(false)
   const [receipt, setReceipt] = useState<File | null>(null)
   const [isBooking, setIsBooking] = useState(false)
+  const [isTournamentRegisterOpen, setIsTournamentRegisterOpen] = useState(false)
+  const [tournamentTeamName, setTournamentTeamName] = useState('')
+  const [tournamentPlayers, setTournamentPlayers] = useState('')
+  const [tournamentSlotNumber, setTournamentSlotNumber] = useState<number | null>(null)
+  const [tournamentReceipt, setTournamentReceipt] = useState<File | null>(null)
+  const [isRegisteringTournament, setIsRegisteringTournament] = useState(false)
+  const [tournamentRegisterError, setTournamentRegisterError] = useState<string | null>(null)
   const [authMode, setAuthMode] = useState<AuthMode>('login')
   const [authName, setAuthName] = useState('')
   const [nickname, setNickname] = useState('')
@@ -743,6 +751,68 @@ function App() {
     }
   }
 
+  async function openTournamentRegistration() {
+    if (!profile) {
+      setActiveTab('profile')
+      setError('Войдите в профиль, чтобы заявить команду на турнир.')
+      return
+    }
+    if (!selectedTournament) return
+    const firstFree = (selectedTournament.team_slots || []).find((slot) =>
+      !slot.team_name?.trim() && !slot.reserved
+    )?.number ?? null
+    setTournamentTeamName('')
+    setTournamentPlayers('')
+    setTournamentSlotNumber(firstFree)
+    setTournamentReceipt(null)
+    setTournamentRegisterError(null)
+    setIsTournamentRegisterOpen(true)
+  }
+
+  async function submitTournamentRegistration(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedTournament) return
+    const teamName = tournamentTeamName.trim()
+    const squadPlayers = tournamentPlayers
+      .split(/[\n,;]+/)
+      .map((value) => value.trim())
+      .filter(Boolean)
+    if (!teamName) {
+      setTournamentRegisterError('Введите название команды.')
+      return
+    }
+    if (!squadPlayers.length) {
+      setTournamentRegisterError('Укажите состав команды.')
+      return
+    }
+    if (selectedTournament.entry_fee > 0 && !tournamentReceipt) {
+      setTournamentRegisterError('Прикрепите чек об оплате взноса.')
+      return
+    }
+
+    setIsRegisteringTournament(true)
+    setTournamentRegisterError(null)
+    try {
+      const receiptUrl = tournamentReceipt
+        ? await uploadReceipt(profile!.id, tournamentReceipt)
+        : null
+      await registerTournamentTeam({
+        tournamentId: selectedTournament.id,
+        slotNumber: tournamentSlotNumber,
+        teamName,
+        squadPlayers,
+        receiptUrl,
+      })
+      setIsTournamentRegisterOpen(false)
+      setNotice('Заявка команды отправлена организатору на проверку.')
+      setRefreshKey((value) => value + 1)
+    } catch (registrationError) {
+      setTournamentRegisterError(errorMessage(registrationError))
+    } finally {
+      setIsRegisteringTournament(false)
+    }
+  }
+
   async function reviewTournament(registrationId: string, approve: boolean) {
     setError(null)
     try {
@@ -1085,9 +1155,9 @@ function App() {
           <TournamentPanel
             tournament={selectedTournament}
             registrations={registrations}
-            isSignedIn={Boolean(profile)}
             isOwner={Boolean(profile?.is_owner || selectedTournament.created_by === authUserId)}
             onReviewRegistration={(registrationId, approve) => void reviewTournament(registrationId, approve)}
+            onRegister={openTournamentRegistration}
           />
         ) : (
           <div className="skeleton h-72 rounded-lg" />
@@ -1354,6 +1424,28 @@ function App() {
         </div>
       )}
 
+      {isTournamentRegisterOpen && selectedTournament && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsTournamentRegisterOpen(false) }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="tournament-register-title" className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-xl bg-white p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6">
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-700">Регистрация команды</p><h2 id="tournament-register-title" className="mt-1 text-2xl font-extrabold text-slate-950">{selectedTournament.title}</h2></div>
+              <button type="button" onClick={() => setIsTournamentRegisterOpen(false)} aria-label="Закрыть" className="grid size-10 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700"><X size={19} /></button>
+            </div>
+            <form onSubmit={submitTournamentRegistration} className="space-y-4">
+              <Field label="Название команды" value={tournamentTeamName} onChange={setTournamentTeamName} maxLength={40} required />
+              <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">Состав игроков</span><textarea value={tournamentPlayers} onChange={(event) => setTournamentPlayers(event.target.value)} rows={5} className="w-full resize-y rounded-lg border border-slate-300 px-3.5 py-3 text-base text-slate-950" placeholder="Имена или короткие ID игроков через запятую" required /></label>
+              {(selectedTournament.team_slots || []).length > 0 && <label className="block space-y-1.5"><span className="text-sm font-bold text-slate-700">Слот команды</span><select value={tournamentSlotNumber ?? ''} onChange={(event) => setTournamentSlotNumber(event.target.value ? Number(event.target.value) : null)} className="h-12 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-950"><option value="">Любой свободный слот</option>{(selectedTournament.team_slots || []).filter((slot) => !slot.team_name?.trim() && !slot.reserved).map((slot) => <option key={slot.number} value={slot.number}>Слот {slot.number}</option>)}</select></label>}
+              {selectedTournament.entry_fee > 0 && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                <p className="text-sm font-extrabold text-slate-900">Взнос: {formatMoney(selectedTournament.entry_fee, selectedTournament.currency)}</p>
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:border-emerald-500"><FileUp size={18} />{tournamentReceipt ? tournamentReceipt.name : 'Прикрепить чек взноса'}<input type="file" accept="image/jpeg,image/png,image/webp" required className="sr-only" onChange={(event) => setTournamentReceipt(event.target.files?.[0] || null)} /></label>
+              </div>}
+              {tournamentRegisterError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700">{tournamentRegisterError}</p>}
+              <button type="submit" disabled={isRegisteringTournament} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-50">{isRegisteringTournament ? 'Отправляем заявку…' : 'Заявить команду'}</button>
+            </form>
+          </section>
+        </div>
+      )}
+
       {selectedGame && (
         <BookingSheet
           game={selectedGame}
@@ -1513,7 +1605,7 @@ function BookingCard({ booking, onOpen }: { booking: MyBooking; onOpen?: () => v
   )
 }
 
-function TournamentPanel({ tournament, registrations, isSignedIn, isOwner, onReviewRegistration }: { tournament: Tournament; registrations: TournamentRegistration[]; isSignedIn: boolean; isOwner: boolean; onReviewRegistration: (registrationId: string, approve: boolean) => void }) {
+function TournamentPanel({ tournament, registrations, isOwner, onReviewRegistration, onRegister }: { tournament: Tournament; registrations: TournamentRegistration[]; isOwner: boolean; onReviewRegistration: (registrationId: string, approve: boolean) => void; onRegister: () => void }) {
   const slots = tournament.team_slots || []
   const teams = slots.filter((slot) => Boolean(slot.team_name?.trim()))
   const capacity = tournament.teams_count || slots.length
@@ -1578,8 +1670,9 @@ function TournamentPanel({ tournament, registrations, isSignedIn, isOwner, onRev
             </div>
           })}
         </div> : <p className="text-sm text-slate-500">Слоты ещё не опубликованы.</p>}
-        {isSignedIn && teams.length > 0 && !approved.length && <p className="mt-3 text-xs leading-5 text-slate-500">Составы доступны согласно правилам приватности Supabase.</p>}
       </div>
+
+      {tournament.status !== 'completed' && tournament.status !== 'active' && (slots.some((slot) => !slot.team_name?.trim() && !slot.reserved) || !slots.length) && <button type="button" onClick={onRegister} className="h-12 w-full rounded-lg bg-emerald-600 px-4 font-extrabold text-white hover:bg-emerald-700">Заявить команду</button>}
 
       {isOwner && visibleRegistrations.some((item) => item.status === 'pending') && <div className="surface p-4 sm:p-5">
         <h3 className="mb-3 text-base font-extrabold text-slate-950">Заявки команд на проверке</h3>
