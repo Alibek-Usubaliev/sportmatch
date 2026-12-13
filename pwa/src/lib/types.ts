@@ -108,6 +108,9 @@ export type TournamentRegistration = {
   team_name: string
   squad_players: string[]
   slot_number: number | null
+  fee_paid: number
+  currency: string
+  receipt_url: string | null
   status: string
 }
 
@@ -122,6 +125,7 @@ export type Tournament = {
   start_date: string | null
   registration_deadline: string | null
   teams_count: number | null
+  created_by: string | null
   venue: string
   team_slots: TournamentSlot[] | null
   entry_fee: number

@@ -7,6 +7,7 @@ import com.sportmatch.data.SupabaseClient
 import com.sportmatch.domain.model.PlayoffRound
 import com.sportmatch.domain.model.PrizeMode
 import com.sportmatch.domain.model.ReceiptFile
+import com.sportmatch.domain.model.MatchFriend
 import com.sportmatch.domain.model.TournamentFormat
 import com.sportmatch.domain.model.TournamentMatch
 import com.sportmatch.domain.model.TournamentRegistration
@@ -195,6 +196,29 @@ class TournamentRepositoryImpl : TournamentRepository {
         } catch (exception: Exception) {
             Result.failure(exception)
         }
+    }
+
+    override suspend fun resolvePlayerNames(playerIds: List<String>): Map<String, String> {
+        val supabase = SupabaseClient.getInstance()
+        val resolved = mutableMapOf<String, String>()
+        playerIds.distinct().forEach { playerId ->
+            val normalized = playerId.trim().uppercase()
+            if (!normalized.matches(Regex("[A-Z]{2}[0-9]{4}"))) {
+                resolved[playerId] = playerId.trim()
+                return@forEach
+            }
+            runCatching {
+                supabase.postgrest.rpc(
+                    "lookup_match_friend",
+                    buildJsonObject { put("p_public_id", normalized) }
+                ).decodeList<MatchFriend>().firstOrNull()
+            }.getOrNull()?.let { friend ->
+                resolved[playerId] = friend.name.trim().ifBlank { playerId.trim() }
+            } ?: run {
+                resolved[playerId] = playerId.trim()
+            }
+        }
+        return resolved
     }
 
     override suspend fun getRegistrations(): List<TournamentRegistration> =

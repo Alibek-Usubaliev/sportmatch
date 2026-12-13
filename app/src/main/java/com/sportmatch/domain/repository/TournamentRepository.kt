@@ -25,6 +25,7 @@ interface TournamentRepository {
         receipt: ReceiptFile?
     ): Result<Unit>
     suspend fun getRegistrations(): List<TournamentRegistration>
+    suspend fun resolvePlayerNames(playerIds: List<String>): Map<String, String>
 }
 
 class TournamentNotificationException(cause: Throwable) : IllegalStateException(

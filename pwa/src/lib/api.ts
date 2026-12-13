@@ -388,10 +388,18 @@ export async function fetchTournaments(): Promise<Tournament[]> {
   return (data || []) as Tournament[]
 }
 
+export async function reviewTournamentRegistration(registrationId: string, approve: boolean): Promise<void> {
+  const { error } = await getSupabase().rpc('review_tournament_registration', {
+    p_registration_id: registrationId,
+    p_approve: approve,
+  })
+  if (error) throw error
+}
+
 export async function fetchVisibleRegistrations(): Promise<TournamentRegistration[]> {
   const { data, error } = await getSupabase()
     .from('tournament_registrations')
-    .select('id,tournament_id,user_id,team_name,squad_players,slot_number,status')
+    .select('id,tournament_id,user_id,team_name,squad_players,slot_number,fee_paid,currency,receipt_url,status')
   if (error) throw error
   return (data || []) as TournamentRegistration[]
 }

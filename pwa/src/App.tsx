@@ -35,6 +35,7 @@ import {
   lookupFriend,
   registerByNickname,
   rateMatchParticipant,
+  reviewTournamentRegistration,
   reviewBookingPayment,
   setGameWinners,
   signInByNickname,
@@ -742,6 +743,17 @@ function App() {
     }
   }
 
+  async function reviewTournament(registrationId: string, approve: boolean) {
+    setError(null)
+    try {
+      await reviewTournamentRegistration(registrationId, approve)
+      setNotice(approve ? 'Заявка команды подтверждена.' : 'Заявка команды отклонена.')
+      setRefreshKey((value) => value + 1)
+    } catch (reviewError) {
+      setError(errorMessage(reviewError))
+    }
+  }
+
   async function saveGameWinners() {
     if (!selectedGame) return
     setIsSavingGameWinners(true)
@@ -1070,7 +1082,13 @@ function App() {
         {!isLoading && tournaments.length === 0 ? (
           <EmptyState title="Активных турниров пока нет" detail="Завершённые турниры скрыты из общего списка." icon={Trophy} />
         ) : selectedTournament ? (
-          <TournamentPanel tournament={selectedTournament} registrations={registrations} isSignedIn={Boolean(profile)} />
+          <TournamentPanel
+            tournament={selectedTournament}
+            registrations={registrations}
+            isSignedIn={Boolean(profile)}
+            isOwner={Boolean(profile?.is_owner || selectedTournament.created_by === authUserId)}
+            onReviewRegistration={(registrationId, approve) => void reviewTournament(registrationId, approve)}
+          />
         ) : (
           <div className="skeleton h-72 rounded-lg" />
         )}
@@ -1495,7 +1513,7 @@ function BookingCard({ booking, onOpen }: { booking: MyBooking; onOpen?: () => v
   )
 }
 
-function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament: Tournament; registrations: TournamentRegistration[]; isSignedIn: boolean }) {
+function TournamentPanel({ tournament, registrations, isSignedIn, isOwner, onReviewRegistration }: { tournament: Tournament; registrations: TournamentRegistration[]; isSignedIn: boolean; isOwner: boolean; onReviewRegistration: (registrationId: string, approve: boolean) => void }) {
   const slots = tournament.team_slots || []
   const teams = slots.filter((slot) => Boolean(slot.team_name?.trim()))
   const capacity = tournament.teams_count || slots.length
@@ -1506,6 +1524,29 @@ function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament
     const registration = (slot.registration_id ? byId.get(slot.registration_id) : undefined) ||
       approved.find((item) => item.team_name.toLowerCase() === slot.team_name?.toLowerCase())
     return { name: slot.team_name || 'Команда', players: registration?.squad_players || [] }
+  })
+  const [resolvedRosterNames, setResolvedRosterNames] = useState<Record<string, string>>({})
+  const rosterValues = [...new Set(rosters.flatMap((team) => team.players))]
+  useEffect(() => {
+    let active = true
+    const shortIds = rosterValues.filter((value) => /^[a-z]{2}\d{4}$/i.test(value.trim()))
+    if (!shortIds.length) {
+      setResolvedRosterNames({})
+      return
+    }
+    void Promise.all(shortIds.map(async (value) => {
+      const friend = await lookupFriend(value)
+      return [value.trim().toUpperCase(), friend?.name?.trim() || value.trim()] as const
+    })).then((entries) => {
+      if (active) setResolvedRosterNames(Object.fromEntries(entries))
+    }).catch(() => {
+      if (active) setResolvedRosterNames({})
+    })
+    return () => { active = false }
+  }, [rosterValues.join('|')])
+  const displayRoster = (values: string[]) => values.map((value) => {
+    const key = value.trim().toUpperCase()
+    return resolvedRosterNames[key] || value.trim()
   })
   const statusLabel = tournament.status === 'active' ? 'Идёт' : 'Регистрация'
 
@@ -1533,18 +1574,33 @@ function TournamentPanel({ tournament, registrations, isSignedIn }: { tournament
             const name = slot.team_name || (slot.reserved ? slot.pending_team || 'Заявка на проверке' : 'Свободно')
             return <div key={slot.number} className={`rounded-lg px-3 py-3 ${slot.team_name ? 'bg-emerald-50' : slot.reserved ? 'bg-amber-50' : 'bg-slate-50'}`}>
               <div className="flex items-center justify-between gap-2"><span className="text-sm font-bold text-slate-800">{slot.number}. {name}</span>{slot.team_name ? <Check size={16} className="shrink-0 text-emerald-700" /> : null}</div>
-              {slot.team_name && registration?.squad_players?.length ? <p className="mt-1.5 text-xs leading-5 text-slate-600">{registration.squad_players.join(', ')}</p> : null}
+              {slot.team_name && registration?.squad_players?.length ? <p className="mt-1.5 text-xs leading-5 text-slate-600">{displayRoster(registration.squad_players).join(', ')}</p> : null}
             </div>
           })}
         </div> : <p className="text-sm text-slate-500">Слоты ещё не опубликованы.</p>}
         {isSignedIn && teams.length > 0 && !approved.length && <p className="mt-3 text-xs leading-5 text-slate-500">Составы доступны согласно правилам приватности Supabase.</p>}
       </div>
 
+      {isOwner && visibleRegistrations.some((item) => item.status === 'pending') && <div className="surface p-4 sm:p-5">
+        <h3 className="mb-3 text-base font-extrabold text-slate-950">Заявки команд на проверке</h3>
+        <div className="space-y-2">
+          {visibleRegistrations.filter((item) => item.status === 'pending').map((registration) => <div key={registration.id} className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+            <p className="font-extrabold text-slate-900">Команда «{registration.team_name}»</p>
+            {registration.squad_players.length > 0 && <p className="mt-1 text-sm text-slate-600">Состав: {displayRoster(registration.squad_players).join(', ')}</p>}
+            <p className="mt-1 text-sm font-bold text-slate-700">Взнос: {formatMoney(registration.fee_paid || 0, registration.currency || tournament.currency)}</p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => onReviewRegistration(registration.id, true)} className="h-10 rounded-lg bg-emerald-700 px-3 text-sm font-bold text-white">Подтвердить</button>
+              <button type="button" onClick={() => onReviewRegistration(registration.id, false)} className="h-10 rounded-lg border border-rose-300 bg-white px-3 text-sm font-bold text-rose-700">Отклонить</button>
+            </div>
+          </div>)}
+        </div>
+      </div>}
+
       {rosters.some((item) => item.players.length > 0) && (
         <div className="surface p-4 sm:p-5">
           <h3 className="mb-3 text-base font-extrabold text-slate-950">Составы команд</h3>
           <div className="space-y-2">
-            {rosters.filter((item) => item.players.length > 0).map((team) => <div key={team.name} className="rounded-lg border border-slate-100 p-3"><p className="font-bold text-slate-900">{team.name}</p><p className="mt-1 text-sm leading-6 text-slate-600">{team.players.join(', ')}</p></div>)}
+            {rosters.filter((item) => item.players.length > 0).map((team) => <div key={team.name} className="rounded-lg border border-slate-100 p-3"><p className="font-bold text-slate-900">{team.name}</p><p className="mt-1 text-sm leading-6 text-slate-600">{displayRoster(team.players).join(', ')}</p></div>)}
           </div>
         </div>
       )}

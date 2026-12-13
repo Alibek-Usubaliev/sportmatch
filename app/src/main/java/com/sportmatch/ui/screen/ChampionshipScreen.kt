@@ -282,7 +282,7 @@ fun ChampionshipScreen(
                     }
 
                     item(key = "team-rosters-${selected.id}") {
-                        TeamRostersSection(selected, state.visibleRegistrations)
+                        TeamRostersSection(viewModel, selected, state.visibleRegistrations)
                     }
 
                     item(key = "tabs-${selected.id}") {
@@ -783,6 +783,7 @@ private fun SlotsGrid(tournament: Tournament, canPick: Boolean, onPick: (Int) ->
 
 @Composable
 private fun TeamRostersSection(
+    viewModel: ChampionshipViewModel,
     tournament: Tournament,
     registrations: List<TournamentRegistration>
 ) {
@@ -810,6 +811,12 @@ private fun TeamRostersSection(
             .forEach(::add)
     }
 
+    val playerIds = orderedRegistrations.flatMap { it.squadPlayers }.distinct()
+    var resolvedNames by remember(playerIds) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(playerIds) {
+        resolvedNames = viewModel.resolvePlayerNames(playerIds)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "СОСТАВЫ КОМАНД",
@@ -829,7 +836,11 @@ private fun TeamRostersSection(
                 ) {
                     Text(registration.teamName, fontWeight = FontWeight.Bold)
                     Text(
-                        registration.squadPlayers.joinToString(", "),
+                        registration.squadPlayers.joinToString(", ") { player ->
+                            resolvedNames[player]
+                                ?: resolvedNames[player.trim().uppercase()]
+                                ?: player.trim()
+                        },
                         color = SportMatchColors.Muted
                     )
                 }

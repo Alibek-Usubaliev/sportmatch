@@ -60,9 +60,14 @@ class PaymentReviewViewModel @Inject constructor(
                 error = if (clearError) null else _uiState.value.error
             )
             try {
-                val isOwner = networkRequest { authRepository.loadCurrentUserProfile() }?.isOwner == true
-                val titles = networkRequest { tournamentRepository.getTournaments() }
-                    .associate { it.id.orEmpty() to it.title }
+                val profile = networkRequest { authRepository.loadCurrentUserProfile() }
+                val isOwner = profile?.isOwner == true
+                val tournaments = networkRequest { tournamentRepository.getTournaments() }
+                val titles = tournaments.associate { it.id.orEmpty() to it.title }
+                val ownedTournamentIds = tournaments
+                    .filter { it.createdBy == userId }
+                    .mapNotNull { it.id }
+                    .toSet()
                 val registrations = networkRequest { tournamentRepository.getRegistrations() }
                     .map { RegistrationItem(it, titles[it.tournamentId] ?: "Турнир") }
                 val createdGames = networkRequest { gameRepository.getMyCreatedGames(userId).first() }
@@ -72,13 +77,13 @@ class PaymentReviewViewModel @Inject constructor(
                     emptyList()
                 }
                 _uiState.value = _uiState.value.copy(
-                    isOwner = isOwner,
+                    isOwner = isOwner || ownedTournamentIds.isNotEmpty(),
                     isLoading = false,
                     pendingGames = pendingGames.filter { !it.creatorFeeReceiptUrl.isNullOrBlank() },
-                    pendingRegistrations = if (isOwner) {
+                    pendingRegistrations = if (isOwner || ownedTournamentIds.isNotEmpty()) {
                         registrations.filter {
                             it.registration.status == TournamentRegistration.STATUS_PENDING &&
-                                !it.registration.receiptUrl.isNullOrBlank()
+                                (isOwner || it.registration.tournamentId in ownedTournamentIds)
                         }
                     } else {
                         emptyList()
@@ -130,11 +135,10 @@ class PaymentReviewViewModel @Inject constructor(
     }
 
     fun reviewRegistration(registration: TournamentRegistration, approve: Boolean) {
-        if (approve && _uiState.value.pendingRegistrations.none {
-                it.registration.id == registration.id &&
-                    !it.registration.receiptUrl.isNullOrBlank()
+        if (_uiState.value.pendingRegistrations.none {
+                it.registration.id == registration.id
             }) {
-            rejectMissingReceipt()
+            _uiState.value = _uiState.value.copy(error = "Заявка команды уже обработана или недоступна.")
             return
         }
         act(

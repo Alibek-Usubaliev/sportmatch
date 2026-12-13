@@ -137,6 +137,10 @@ class ChampionshipViewModel @Inject constructor(
         )
     }
 
+    suspend fun resolvePlayerNames(playerIds: List<String>): Map<String, String> {
+        return tournamentRepository.resolvePlayerNames(playerIds)
+    }
+
     fun createTournament(tournament: Tournament) {
         if (_uiState.value.isCreating) return
         viewModelScope.launch {
