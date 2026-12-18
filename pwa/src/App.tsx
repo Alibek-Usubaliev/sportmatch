@@ -138,6 +138,45 @@ function tournamentSportLabel(sport: Tournament['sport_type']) {
   return 'Волейбол'
 }
 
+function tournamentStandings(tournament: Tournament) {
+  type Stats = { played: number; wins: number; draws: number; losses: number; goalsFor: number; goalsAgainst: number }
+  const rows = new Map<string, Stats>()
+  for (const slot of tournament.team_slots || []) {
+    const team = slot.team_name?.trim()
+    if (team) rows.set(team, { played: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0 })
+  }
+
+  for (const match of tournament.matches || []) {
+    if (match.score_a === null || match.score_b === null) continue
+    const rowA = match.team_a ? rows.get(match.team_a) : undefined
+    const rowB = match.team_b ? rows.get(match.team_b) : undefined
+    if (!rowA || !rowB) continue
+    rowA.played += 1
+    rowB.played += 1
+    rowA.goalsFor += match.score_a
+    rowA.goalsAgainst += match.score_b
+    rowB.goalsFor += match.score_b
+    rowB.goalsAgainst += match.score_a
+    if (match.score_a > match.score_b) {
+      rowA.wins += 1
+      rowB.losses += 1
+    } else if (match.score_a < match.score_b) {
+      rowB.wins += 1
+      rowA.losses += 1
+    } else {
+      rowA.draws += 1
+      rowB.draws += 1
+    }
+  }
+
+  return [...rows.entries()].map(([team, stats]) => ({
+    team,
+    ...stats,
+    points: stats.wins * 3 + stats.draws,
+    goalDifference: stats.goalsFor - stats.goalsAgainst,
+  })).sort((a, b) => b.points - a.points || b.goalDifference - a.goalDifference || b.goalsFor - a.goalsFor || a.team.localeCompare(b.team, 'ru'))
+}
+
 function occupiedSlots(game: Game) {
   return game.participants
     .filter((participant) => participant.status === 'pending' || participant.status === 'confirmed')
@@ -1150,7 +1189,7 @@ function App() {
         )}
 
         {!isLoading && tournaments.length === 0 ? (
-          <EmptyState title="Активных турниров пока нет" detail="Завершённые турниры скрыты из общего списка." icon={Trophy} />
+          <EmptyState title="Турниров пока нет" detail="Новые турниры появятся здесь." icon={Trophy} />
         ) : selectedTournament ? (
           <TournamentPanel
             tournament={selectedTournament}
@@ -1640,7 +1679,14 @@ function TournamentPanel({ tournament, registrations, isOwner, onReviewRegistrat
     const key = value.trim().toUpperCase()
     return resolvedRosterNames[key] || value.trim()
   })
-  const statusLabel = tournament.status === 'active' ? 'Идёт' : 'Регистрация'
+  const statusLabel = tournament.status === 'completed' ? 'Завершён' : tournament.status === 'active' ? 'Идёт' : 'Регистрация'
+  const standings = tournamentStandings(tournament)
+  const playoffChampion = tournament.playoff_bracket?.at(-1)?.matches?.[0]
+  const champion = playoffChampion?.bye
+    ? playoffChampion.team_a
+    : playoffChampion && playoffChampion.score_a !== null && playoffChampion.score_b !== null
+      ? playoffChampion.score_a > playoffChampion.score_b ? playoffChampion.team_a : playoffChampion.team_b
+      : null
 
   return (
     <article className="page-enter space-y-4">
@@ -1695,6 +1741,30 @@ function TournamentPanel({ tournament, registrations, isOwner, onReviewRegistrat
           <div className="space-y-2">
             {rosters.filter((item) => item.players.length > 0).map((team) => <div key={team.name} className="rounded-lg border border-slate-100 p-3"><p className="font-bold text-slate-900">{team.name}</p><p className="mt-1 text-sm leading-6 text-slate-600">{displayRoster(team.players).join(', ')}</p></div>)}
           </div>
+        </div>
+      )}
+
+      {tournament.status === 'completed' && (
+        <div className="surface p-4 sm:p-5">
+          <h3 className="mb-3 text-base font-extrabold text-slate-950">Итоги турнира</h3>
+          {champion && <p className="mb-3 rounded-lg bg-emerald-50 px-3 py-3 font-extrabold text-emerald-900">Чемпион: {champion}</p>}
+          {tournament.format !== 'knockout' && standings.length > 0 && (
+            <div className="space-y-2">
+              {standings.map((row, index) => <div key={row.team} className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg bg-slate-50 px-3 py-2.5 text-sm">
+                <strong className={index === 0 ? 'text-emerald-700' : 'text-slate-500'}>{index + 1}</strong>
+                <span className="truncate font-bold text-slate-900">{row.team}</span>
+                <span className="text-xs text-slate-500">{row.wins}-{row.draws}-{row.losses}</span>
+                <strong className="text-slate-900">{row.points} очк.</strong>
+              </div>)}
+            </div>
+          )}
+          {tournament.playoff_bracket?.map((round) => <div key={round.name} className="mt-4">
+            <h4 className="mb-2 text-sm font-bold uppercase text-slate-500">{round.name}</h4>
+            <div className="space-y-2">{round.matches.map((match) => <div key={match.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-3 text-sm">
+              <span className="min-w-0 truncate font-semibold">{match.team_a || 'Ожидается'} <span className="text-slate-400">—</span> {match.team_b || 'Ожидается'}</span>
+              <strong className="shrink-0">{match.bye ? 'проход' : match.score_a ?? '·'}{match.bye ? '' : ` : ${match.score_b ?? '·'}`}</strong>
+            </div>)}</div>
+          </div>)}
         </div>
       )}
 

@@ -96,7 +96,6 @@ class ChampionshipViewModel @Inject constructor(
             )
             try {
                 val tournaments = networkRequest { tournamentRepository.getTournaments() }
-                    .filterNot { it.status == TournamentStatus.COMPLETED }
                 _uiState.value = _uiState.value.copy(tournaments = tournaments, isLoading = false)
                 loadRegistrationsAndSettings()
             } catch (cancellation: CancellationException) {

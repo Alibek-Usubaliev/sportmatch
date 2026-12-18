@@ -382,7 +382,6 @@ export async function fetchTournaments(): Promise<Tournament[]> {
   const { data, error } = await getSupabase()
     .from('tournaments')
     .select('*')
-    .neq('status', 'completed')
     .order('created_at', { ascending: false })
   if (error) throw error
   return (data || []) as Tournament[]

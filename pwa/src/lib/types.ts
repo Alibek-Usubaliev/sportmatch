@@ -137,7 +137,20 @@ export type Tournament = {
     team_b: string | null
     score_a: number | null
     score_b: number | null
+    bye?: boolean
   }>
+  playoff_bracket: Array<{
+    name: string
+    matches: Array<{
+      id: string
+      round: string
+      team_a: string | null
+      team_b: string | null
+      score_a: number | null
+      score_b: number | null
+      bye?: boolean
+    }>
+  }> | null
 }
 
 export type LeaderboardEntry = {
